@@ -220,6 +220,46 @@ ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES c
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS assigned_employee_user_id UUID REFERENCES users(id) ON DELETE SET NULL;
 
 ALTER TABLE device_tags ADD COLUMN IF NOT EXISTS tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE;
+-- Backfill de tenant_id em device_tags para bancos v2.0 antes de ativar FORCE RLS
+UPDATE device_tags dt
+SET tenant_id = d.tenant_id
+FROM devices d
+WHERE dt.device_id = d.id AND dt.tenant_id IS NULL;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM device_tags WHERE tenant_id IS NULL) THEN
+        ALTER TABLE device_tags ALTER COLUMN tenant_id SET NOT NULL;
+    END IF;
+    -- Migra constraint global UNIQUE(agent_id) -> UNIQUE(tenant_id, agent_id)
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'devices_agent_id_key' AND conrelid = 'devices'::regclass
+    ) THEN
+        ALTER TABLE devices DROP CONSTRAINT devices_agent_id_key;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'devices_tenant_agent_unique' AND conrelid = 'devices'::regclass
+    ) THEN
+        ALTER TABLE devices ADD CONSTRAINT devices_tenant_agent_unique UNIQUE (tenant_id, agent_id);
+    END IF;
+    -- Garante CHECK estrutural terminal_profile <-> client_company_id também em bancos migrados
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'devices_profile_company_check' AND conrelid = 'devices'::regclass
+    ) AND NOT EXISTS (
+        SELECT 1 FROM devices
+        WHERE (terminal_profile = 'CLIENT_ON_DEMAND' AND client_company_id IS NULL)
+           OR (terminal_profile = 'CORPORATE_MANAGED' AND client_company_id IS NOT NULL)
+    ) THEN
+        ALTER TABLE devices ADD CONSTRAINT devices_profile_company_check CHECK (
+            (terminal_profile = 'CLIENT_ON_DEMAND' AND client_company_id IS NOT NULL)
+            OR
+            (terminal_profile = 'CORPORATE_MANAGED' AND client_company_id IS NULL)
+        );
+    END IF;
+END $$;
 
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS agent_id VARCHAR(64) DEFAULT '';
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS terminal_profile VARCHAR(32) NOT NULL DEFAULT 'CLIENT_ON_DEMAND';
@@ -228,6 +268,10 @@ ALTER TABLE tickets ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES c
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS terminal_profile VARCHAR(32) NOT NULL DEFAULT 'CLIENT_ON_DEMAND';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES client_companies(id) ON DELETE RESTRICT;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS tech_name VARCHAR(255) DEFAULT '';
+
+-- Nota operacional RLS: as queries globais em postgres.go (GetUserByEmailGlobal,
+-- GetUserByIDGlobal, ListAllUsers, CountUsers, CountDevicesByTenant) exigem
+-- role Postgres com BYPASSRLS ou migração futura para views/funções SECURITY DEFINER.
 
 -- =========================================================================
 -- CONFIGURAÇÃO MANDATÓRIA DE ROW-LEVEL SECURITY (RLS) FORÇADO

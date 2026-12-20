@@ -369,6 +369,10 @@ func (h *TicketHandler) HandleTicketOperations(w http.ResponseWriter, r *http.Re
 			JSONResponse(w, http.StatusOK, msgs)
 
 		case http.MethodPost:
+			if role == database.RoleCorporateAuditor {
+				ErrorResponse(w, http.StatusForbidden, "Auditor possui apenas permissão de leitura")
+				return
+			}
 			var req struct {
 				SenderType string `json:"sender_type"` // USER, TECH
 				SenderName string `json:"sender_name"`

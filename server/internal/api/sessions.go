@@ -239,6 +239,10 @@ func (h *SessionHandler) HandleSessionOperations(w http.ResponseWriter, r *http.
 			JSONResponse(w, http.StatusOK, transfers)
 
 		case http.MethodPost:
+			if canonicalRole(getClaims(r)) == database.RoleCorporateAuditor {
+				ErrorResponse(w, http.StatusForbidden, "Auditor possui apenas permissão de leitura")
+				return
+			}
 			var req struct {
 				Filename   string `json:"filename"`
 				FileSize   int64  `json:"file_size"`

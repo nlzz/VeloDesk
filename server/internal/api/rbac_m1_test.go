@@ -257,6 +257,17 @@ func TestM1RBACStrictIsolationAndBreakGlass(t *testing.T) {
 	if rr := req(http.MethodGet, "/api/v1/sessions/sess-corp/transfers", supportTok, nil, nil); rr.Code != http.StatusForbidden {
 		t.Errorf("SUPPORT_AGENT acessando transfers de sessão corporativa: esperava 403, obteve %d", rr.Code)
 	}
+	// CORPORATE_AUDITOR é estritamente somente leitura em mensagens de ticket e criação de transferências
+	if rr := req(http.MethodPost, "/api/v1/tickets/"+tID+"/messages", auditorTok, map[string]string{
+		"sender_type": "TECH", "sender_name": "Auditor", "message": "Teste",
+	}, headers); rr.Code != http.StatusForbidden {
+		t.Errorf("CORPORATE_AUDITOR POST /tickets/:id/messages: esperava 403, obteve %d", rr.Code)
+	}
+	if rr := req(http.MethodPost, "/api/v1/sessions/sess-corp/transfers", auditorTok, map[string]interface{}{
+		"filename": "a.txt", "file_size": 10, "sha256_hash": "abc", "direction": "VIEWER_TO_AGENT", "status": "COMPLETED",
+	}, headers); rr.Code != http.StatusForbidden {
+		t.Errorf("CORPORATE_AUDITOR POST /sessions/:id/transfers: esperava 403, obteve %d", rr.Code)
+	}
 	sessListRR := req(http.MethodGet, "/api/v1/sessions", supportTok, nil, nil)
 	var sessList []database.SessionLog
 	_ = json.Unmarshal(sessListRR.Body.Bytes(), &sessList)

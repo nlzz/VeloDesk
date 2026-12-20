@@ -206,7 +206,9 @@ func (h *AuthHandler) HandleSuperAdminLogin(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	superAdminID := uuid.New()
+	// Identificador determinístico para preservar vínculo com grants break-glass
+	// caso a conta seed admin@velodesk.com ainda não esteja cadastrada.
+	superAdminID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("velodesk:platform-provider:default"))
 	if existing, err := h.store.GetUserByEmailGlobal(r.Context(), "admin@velodesk.com"); err == nil && existing != nil && database.IsPlatformProviderRole(existing.Role) {
 		superAdminID = existing.ID
 	}
