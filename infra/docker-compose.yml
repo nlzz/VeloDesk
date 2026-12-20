@@ -51,7 +51,8 @@ services:
       - DATABASE_URL=${DATABASE_URL:-postgres://velodesk:velodesk_secure_db_pass_change_in_prod@postgres:5432/velodesk?sslmode=disable}
       - JWT_SECRET=${JWT_SECRET:-velodesk_enterprise_jwt_super_secret_key_32_bytes}
       - AUDIT_MASTER_KEY=${AUDIT_MASTER_KEY:-velodesk_forensic_audit_hmac_master_secret_2026}
-      - SUPER_ADMIN_PASSWORD=${SUPER_ADMIN_PASSWORD:-VelodeskSuperAdmin2026!}
+      - ADMIN_INITIAL_PASSWORD=${ADMIN_INITIAL_PASSWORD:-VeloDeskAdmin2026!}
+      - SUPER_ADMIN_PASSWORD=${SUPER_ADMIN_PASSWORD:-VeloDeskAdmin2026!}
       - TURN_SECRET=${TURN_SECRET:-velodesk_super_secret_turn_key_change_in_production}
       - TURN_REALM=${TURN_REALM:-turn.velodesk.staycloud.com}
       - STUN_URL=${STUN_URL:-stun:127.0.0.1:3478}

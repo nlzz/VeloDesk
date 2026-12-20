@@ -6,6 +6,8 @@
 *.dylib
 *.bin
 server/velodesk-server
+# Nota: bin/velodesk-server-linux, dist/ e server/web/ são mantidos versionados
+# para suportar o deploy na StayCloud PaaS (runtime Node sem toolchain Go).
 agent/target/
 viewer/src-tauri/target/
 target/

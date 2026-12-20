@@ -1,5 +1,6 @@
-# Multi-stage build para gerar binário ultraleve em Go do VeloDesk v2.0 Enterprise Hub
-FROM golang:1.22-alpine AS builder
+# Dockerfile raiz (entrypoint para deploy StayCloud PaaS com build context ".")
+# Espelha server/Dockerfile; mantenha ambos alinhados.
+FROM golang:1.26-alpine AS builder
 
 WORKDIR /app
 

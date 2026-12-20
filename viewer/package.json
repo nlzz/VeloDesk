@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "build:all": "tsc && vite build --outDir dist && vite build --outDir ../server/web --emptyOutDir",
+    "build:all": "npm run build && node ../scripts/copy-dist.js",
     "preview": "vite preview",
     "test": "vitest run",
     "tauri": "tauri"
