@@ -1,19 +1,25 @@
 package database
 
 import (
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
 
-// Role constants for RBAC
+// Papéis canônicos do VeloDesk (Módulo 01 — Single-Role Policy).
 const (
-	RoleSuperAdmin = "SUPERADMIN"
-	RoleAdmin      = "ADMIN"
-	RoleTechnician = "TECHNICIAN"
+	RolePlatformProvider  = "PLATFORM_PROVIDER"
+	RoleCompanyAdmin      = "COMPANY_ADMIN"
+	RoleInternalITSupport = "INTERNAL_IT_SUPPORT"
+	RoleSupportAgent      = "SUPPORT_AGENT"
+	RoleCorporateAuditor  = "CORPORATE_AUDITOR"
 
-	// Legacy aliases
+	// Constantes legadas mantidas apenas para compatibilidade de leitura/migração.
+	RoleSuperAdmin           = "SUPERADMIN"
 	RoleLegacySuperAdmin     = "SUPER_ADMIN"
+	RoleAdmin                = "ADMIN"
+	RoleTechnician           = "TECHNICIAN"
 	RoleTechUnattended       = "TECH_UNATTENDED"
 	RoleTechAttended         = "TECH_ATTENDED"
 	RoleAuditor              = "AUDITOR"
@@ -22,13 +28,39 @@ const (
 	RoleLegacyAuditor        = "AUDITOR"
 )
 
-// Tenant and User status constants
+// Perfis obrigatórios de terminal.
+const (
+	TerminalProfileClientOnDemand   = "CLIENT_ON_DEMAND"
+	TerminalProfileCorporateManaged = "CORPORATE_MANAGED"
+)
+
+// Políticas padrão de consentimento local para empresas-clientes (CLIENT_ON_DEMAND).
+const (
+	ConsentPolicyCodeOnly      = "CODE_ONLY"
+	ConsentPolicySwitchOnly    = "SWITCH_ONLY"
+	ConsentPolicySwitchAndCode = "SWITCH_AND_CODE"
+)
+
+// Constantes de status para Tenant, Usuário, Empresa-Cliente e Carteira.
 const (
 	TenantStatusActive  = "ACTIVE"
 	TenantStatusBlocked = "BLOCKED"
 
 	UserStatusActive  = "ACTIVE"
 	UserStatusBlocked = "BLOCKED"
+
+	ClientCompanyStatusActive    = "ACTIVE"
+	ClientCompanyStatusSuspended = "SUSPENDED"
+
+	PortfolioStatusActive  = "ACTIVE"
+	PortfolioStatusRevoked = "REVOKED"
+)
+
+// Escopos de Break-Glass Auditado para PLATFORM_PROVIDER.
+const (
+	BreakGlassScopeSupportDiagnostics   = "SUPPORT_DIAGNOSTICS"
+	BreakGlassScopeAuditInspection      = "AUDIT_INSPECTION"
+	BreakGlassScopeMonitoringInspection = "MONITORING_INSPECTION"
 )
 
 // Ticket status constants
@@ -44,7 +76,75 @@ const (
 	TransferViewerToAgent = "VIEWER_TO_AGENT"
 )
 
-// Tenant representa a entidade isolada do cliente SaaS.
+// NormalizeRole converte aliases legados nos 5 papéis canônicos.
+// Retorna (papelCanônico, true) ou ("", false) para valores desconhecidos (fail-closed).
+func NormalizeRole(raw string) (string, bool) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case RolePlatformProvider, RoleSuperAdmin, RoleLegacySuperAdmin:
+		return RolePlatformProvider, true
+	case RoleCompanyAdmin, RoleAdmin:
+		return RoleCompanyAdmin, true
+	case RoleInternalITSupport:
+		return RoleInternalITSupport, true
+	case RoleSupportAgent, RoleTechnician, RoleTechAttended, RoleTechUnattended:
+		return RoleSupportAgent, true
+	case RoleCorporateAuditor, RoleAuditor:
+		return RoleCorporateAuditor, true
+	default:
+		return "", false
+	}
+}
+
+// IsPlatformProviderRole indica se o papel representa o provedor global da plataforma.
+func IsPlatformProviderRole(role string) bool {
+	norm, ok := NormalizeRole(role)
+	return ok && norm == RolePlatformProvider
+}
+
+// IsCompanyAdminRole indica se o papel representa a gerência da empresa contratante.
+func IsCompanyAdminRole(role string) bool {
+	norm, ok := NormalizeRole(role)
+	return ok && norm == RoleCompanyAdmin
+}
+
+// IsSupportAgentRole indica se o papel representa funcionário de atendimento a clientes externos.
+func IsSupportAgentRole(role string) bool {
+	norm, ok := NormalizeRole(role)
+	return ok && norm == RoleSupportAgent
+}
+
+// IsInternalITSupportRole indica se o papel representa suporte técnico interno corporativo.
+func IsInternalITSupportRole(role string) bool {
+	norm, ok := NormalizeRole(role)
+	return ok && norm == RoleInternalITSupport
+}
+
+// IsCorporateAuditorRole indica se o papel representa auditor corporativo (somente leitura).
+func IsCorporateAuditorRole(role string) bool {
+	norm, ok := NormalizeRole(role)
+	return ok && norm == RoleCorporateAuditor
+}
+
+// IsValidTerminalProfile valida os perfis aceitos de terminal.
+func IsValidTerminalProfile(profile string) bool {
+	return profile == TerminalProfileClientOnDemand || profile == TerminalProfileCorporateManaged
+}
+
+// IsValidConsentPolicy valida a política padrão de consentimento da empresa-cliente.
+func IsValidConsentPolicy(policy string) bool {
+	return policy == ConsentPolicyCodeOnly ||
+		policy == ConsentPolicySwitchOnly ||
+		policy == ConsentPolicySwitchAndCode
+}
+
+// IsValidBreakGlassScope valida o escopo de concessão break-glass.
+func IsValidBreakGlassScope(scope string) bool {
+	return scope == BreakGlassScopeSupportDiagnostics ||
+		scope == BreakGlassScopeAuditInspection ||
+		scope == BreakGlassScopeMonitoringInspection
+}
+
+// Tenant representa a entidade isolada da empresa contratante SaaS.
 type Tenant struct {
 	ID           uuid.UUID `json:"id"`
 	Name         string    `json:"name"`
@@ -58,7 +158,46 @@ type Tenant struct {
 	DeviceCount  int       `json:"device_count,omitempty"`
 }
 
-// User representa um operador, técnico ou administrador vinculado a um Tenant.
+// ClientCompany representa uma empresa-cliente final atendida por um Tenant.
+type ClientCompany struct {
+	ID                   uuid.UUID `json:"id"`
+	TenantID             uuid.UUID `json:"tenant_id"`
+	Name                 string    `json:"name"`
+	Slug                 string    `json:"slug"`
+	DocumentNumber       string    `json:"document_number,omitempty"`
+	DefaultConsentPolicy string    `json:"default_consent_policy"` // CODE_ONLY, SWITCH_ONLY, SWITCH_AND_CODE
+	Status               string    `json:"status"`                 // ACTIVE, SUSPENDED
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
+}
+
+// PortfolioAssignment vincula um SUPPORT_AGENT a uma ClientCompany do mesmo Tenant.
+type PortfolioAssignment struct {
+	ID              uuid.UUID  `json:"id"`
+	TenantID        uuid.UUID  `json:"tenant_id"`
+	UserID          uuid.UUID  `json:"user_id"`
+	ClientCompanyID uuid.UUID  `json:"client_company_id"`
+	AssignedBy      *uuid.UUID `json:"assigned_by,omitempty"`
+	Status          string     `json:"status"` // ACTIVE, REVOKED
+	CreatedAt       time.Time  `json:"created_at"`
+	RevokedAt       *time.Time `json:"revoked_at,omitempty"`
+}
+
+// ProviderBreakGlassGrant registra concessão temporária e auditada ao PLATFORM_PROVIDER.
+type ProviderBreakGlassGrant struct {
+	ID               uuid.UUID  `json:"id"`
+	TenantID         uuid.UUID  `json:"tenant_id"`
+	ProviderUserID   uuid.UUID  `json:"provider_user_id"`
+	ApprovedByUserID uuid.UUID  `json:"approved_by_user_id"`
+	Scope            string     `json:"scope"` // SUPPORT_DIAGNOSTICS, AUDIT_INSPECTION, MONITORING_INSPECTION
+	Reason           string     `json:"reason"`
+	ExpiresAt        time.Time  `json:"expires_at"`
+	RevokedAt        *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+}
+
+// User representa um operador, auditor ou administrador.
+// PLATFORM_PROVIDER possui TenantID == uuid.Nil (NULL no SQL).
 type User struct {
 	ID           uuid.UUID `json:"id"`
 	TenantID     uuid.UUID `json:"tenant_id"`
@@ -72,51 +211,60 @@ type User struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
-// DeviceGroup organiza hierarquicamente as máquinas.
+// DeviceGroup organiza hierarquicamente as máquinas com escopo de perfil/carteira.
 type DeviceGroup struct {
-	ID        uuid.UUID  `json:"id"`
-	TenantID  uuid.UUID  `json:"tenant_id"`
-	Name      string     `json:"name"`
-	ParentID  *uuid.UUID `json:"parent_id,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
+	ID              uuid.UUID  `json:"id"`
+	TenantID        uuid.UUID  `json:"tenant_id"`
+	Name            string     `json:"name"`
+	ParentID        *uuid.UUID `json:"parent_id,omitempty"`
+	TerminalProfile string     `json:"terminal_profile,omitempty"`
+	ClientCompanyID *uuid.UUID `json:"client_company_id,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
 }
 
-// Tag permite etiquetar dispositivos com código de cor hexadecimal (#EF4444, #10B981).
+// Tag permite etiquetar dispositivos com escopo de perfil/carteira.
 type Tag struct {
-	ID        uuid.UUID `json:"id"`
-	TenantID  uuid.UUID `json:"tenant_id"`
-	Name      string    `json:"name"`
-	ColorHex  string    `json:"color_hex"`
-	CreatedAt time.Time `json:"created_at"`
+	ID              uuid.UUID  `json:"id"`
+	TenantID        uuid.UUID  `json:"tenant_id"`
+	Name            string     `json:"name"`
+	ColorHex        string     `json:"color_hex"`
+	TerminalProfile string     `json:"terminal_profile,omitempty"`
+	ClientCompanyID *uuid.UUID `json:"client_company_id,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
 }
 
 // Device representa uma máquina remota registrada no Tenant.
 type Device struct {
-	ID        uuid.UUID  `json:"id"`
-	TenantID  uuid.UUID  `json:"tenant_id"`
-	GroupID   *uuid.UUID `json:"group_id,omitempty"`
-	AgentID   string     `json:"agent_id"`
-	Hostname  string     `json:"hostname"`
-	OSInfo    string     `json:"os_info"`
-	Status    string     `json:"status"` // ONLINE, OFFLINE, BUSY
-	LastSeen  time.Time  `json:"last_seen"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
-	Tags      []Tag      `json:"tags,omitempty"`
+	ID                     uuid.UUID  `json:"id"`
+	TenantID               uuid.UUID  `json:"tenant_id"`
+	GroupID                *uuid.UUID `json:"group_id,omitempty"`
+	AgentID                string     `json:"agent_id"`
+	Hostname               string     `json:"hostname"`
+	OSInfo                 string     `json:"os_info"`
+	Status                 string     `json:"status"` // ONLINE, OFFLINE, BUSY
+	TerminalProfile        string     `json:"terminal_profile"`
+	ClientCompanyID        *uuid.UUID `json:"client_company_id,omitempty"`
+	AssignedEmployeeUserID *uuid.UUID `json:"assigned_employee_user_id,omitempty"`
+	LastSeen               time.Time  `json:"last_seen"`
+	CreatedAt              time.Time  `json:"created_at"`
+	UpdatedAt              time.Time  `json:"updated_at"`
+	Tags                   []Tag      `json:"tags,omitempty"`
 }
 
-// Ticket representa um chamado de suporte aberto pelo cliente na ponta.
+// Ticket representa um chamado de suporte aberto pelo cliente ou colaborador.
 type Ticket struct {
-	ID             uuid.UUID  `json:"id"`
-	TenantID       uuid.UUID  `json:"tenant_id"`
-	DeviceID       *uuid.UUID `json:"device_id,omitempty"`
-	AgentID        string     `json:"agent_id,omitempty"`
-	RequesterName  string     `json:"requester_name"`
-	Subject        string     `json:"subject"`
-	Status         string     `json:"status"` // PENDING, IN_PROGRESS, RESOLVED
-	ScreenshotData string     `json:"screenshot_data,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	ID              uuid.UUID  `json:"id"`
+	TenantID        uuid.UUID  `json:"tenant_id"`
+	DeviceID        *uuid.UUID `json:"device_id,omitempty"`
+	AgentID         string     `json:"agent_id,omitempty"`
+	TerminalProfile string     `json:"terminal_profile"`
+	ClientCompanyID *uuid.UUID `json:"client_company_id,omitempty"`
+	RequesterName   string     `json:"requester_name"`
+	Subject         string     `json:"subject"`
+	Status          string     `json:"status"` // PENDING, IN_PROGRESS, RESOLVED
+	ScreenshotData  string     `json:"screenshot_data,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 // TicketMessage é uma mensagem trocada no chat do chamado.
@@ -136,6 +284,8 @@ type SessionLog struct {
 	TenantID        uuid.UUID  `json:"tenant_id"`
 	SessionID       string     `json:"session_id"`
 	AgentID         string     `json:"agent_id"`
+	TerminalProfile string     `json:"terminal_profile"`
+	ClientCompanyID *uuid.UUID `json:"client_company_id,omitempty"`
 	TechUserID      *uuid.UUID `json:"tech_user_id,omitempty"`
 	TechName        string     `json:"tech_name,omitempty"`
 	Status          string     `json:"status"` // ACTIVE, CLOSED, TERMINATED_BY_USER

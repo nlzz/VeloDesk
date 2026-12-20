@@ -11,34 +11,40 @@ import (
 
 // MemoryStore implementa Store com isolamento RLS em memória para testes e dev.
 type MemoryStore struct {
-	mu             sync.RWMutex
-	tenants        map[uuid.UUID]Tenant
-	users          map[uuid.UUID]User
-	deviceGroups   map[uuid.UUID]DeviceGroup
-	tags           map[uuid.UUID]Tag
-	devices        map[uuid.UUID]Device
-	deviceTags     map[uuid.UUID]map[uuid.UUID]bool // deviceID -> tagID -> bool
-	tickets        map[uuid.UUID]Ticket
-	ticketMessages map[uuid.UUID][]TicketMessage
-	sessions       map[string]SessionLog
-	fileTransfers  map[uuid.UUID]FileTransfer
-	auditEvents    map[uuid.UUID][]AuditEvent
+	mu              sync.RWMutex
+	tenants         map[uuid.UUID]Tenant
+	clientCompanies map[uuid.UUID]ClientCompany
+	portfolios      map[uuid.UUID]PortfolioAssignment
+	breakGlass      map[uuid.UUID]ProviderBreakGlassGrant
+	users           map[uuid.UUID]User
+	deviceGroups    map[uuid.UUID]DeviceGroup
+	tags            map[uuid.UUID]Tag
+	devices         map[uuid.UUID]Device
+	deviceTags      map[uuid.UUID]map[uuid.UUID]bool // deviceID -> tagID -> bool
+	tickets         map[uuid.UUID]Ticket
+	ticketMessages  map[uuid.UUID][]TicketMessage
+	sessions        map[string]SessionLog
+	fileTransfers   map[uuid.UUID]FileTransfer
+	auditEvents     map[uuid.UUID][]AuditEvent
 }
 
 // NewMemoryStore inicializa a store em memória.
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		tenants:        make(map[uuid.UUID]Tenant),
-		users:          make(map[uuid.UUID]User),
-		deviceGroups:   make(map[uuid.UUID]DeviceGroup),
-		tags:           make(map[uuid.UUID]Tag),
-		devices:        make(map[uuid.UUID]Device),
-		deviceTags:     make(map[uuid.UUID]map[uuid.UUID]bool),
-		tickets:        make(map[uuid.UUID]Ticket),
-		ticketMessages: make(map[uuid.UUID][]TicketMessage),
-		sessions:       make(map[string]SessionLog),
-		fileTransfers:  make(map[uuid.UUID]FileTransfer),
-		auditEvents:    make(map[uuid.UUID][]AuditEvent),
+		tenants:         make(map[uuid.UUID]Tenant),
+		clientCompanies: make(map[uuid.UUID]ClientCompany),
+		portfolios:      make(map[uuid.UUID]PortfolioAssignment),
+		breakGlass:      make(map[uuid.UUID]ProviderBreakGlassGrant),
+		users:           make(map[uuid.UUID]User),
+		deviceGroups:    make(map[uuid.UUID]DeviceGroup),
+		tags:            make(map[uuid.UUID]Tag),
+		devices:         make(map[uuid.UUID]Device),
+		deviceTags:      make(map[uuid.UUID]map[uuid.UUID]bool),
+		tickets:         make(map[uuid.UUID]Ticket),
+		ticketMessages:  make(map[uuid.UUID][]TicketMessage),
+		sessions:        make(map[string]SessionLog),
+		fileTransfers:   make(map[uuid.UUID]FileTransfer),
+		auditEvents:     make(map[uuid.UUID][]AuditEvent),
 	}
 }
 
@@ -321,10 +327,32 @@ func (s *MemoryStore) UpsertDevice(ctx context.Context, device *Device) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if device.TerminalProfile == "" {
+		if device.ClientCompanyID != nil && *device.ClientCompanyID != uuid.Nil {
+			device.TerminalProfile = TerminalProfileClientOnDemand
+		} else {
+			device.TerminalProfile = TerminalProfileCorporateManaged
+		}
+	}
+	if !IsValidTerminalProfile(device.TerminalProfile) {
+		return ErrInvalidScope
+	}
+	if device.TerminalProfile == TerminalProfileClientOnDemand {
+		if device.ClientCompanyID == nil || *device.ClientCompanyID == uuid.Nil {
+			return ErrInvalidScope
+		}
+		cc, ok := s.clientCompanies[*device.ClientCompanyID]
+		if !ok || cc.TenantID != device.TenantID {
+			return ErrInvalidScope
+		}
+	} else if device.ClientCompanyID != nil && *device.ClientCompanyID != uuid.Nil {
+		return ErrInvalidScope
+	}
+
 	now := time.Now().UTC()
 	var foundID uuid.UUID
 	for id, d := range s.devices {
-		if d.AgentID == device.AgentID {
+		if d.TenantID == device.TenantID && d.AgentID == device.AgentID {
 			foundID = id
 			break
 		}
@@ -332,19 +360,19 @@ func (s *MemoryStore) UpsertDevice(ctx context.Context, device *Device) error {
 
 	if foundID != uuid.Nil {
 		existing := s.devices[foundID]
-		if existing.TenantID != device.TenantID {
-			return ErrTenantMismatch
-		}
 		existing.Hostname = device.Hostname
 		existing.OSInfo = device.OSInfo
 		existing.Status = device.Status
+		existing.TerminalProfile = device.TerminalProfile
+		existing.ClientCompanyID = device.ClientCompanyID
+		existing.AssignedEmployeeUserID = device.AssignedEmployeeUserID
 		existing.LastSeen = now
 		existing.UpdatedAt = now
 		if device.GroupID != nil {
 			existing.GroupID = device.GroupID
 		}
 		s.devices[foundID] = existing
-		device.ID = foundID
+		*device = existing
 		return nil
 	}
 
@@ -356,6 +384,19 @@ func (s *MemoryStore) UpsertDevice(ctx context.Context, device *Device) error {
 	device.LastSeen = now
 	s.devices[device.ID] = *device
 	return nil
+}
+
+func (s *MemoryStore) GetDeviceByID(ctx context.Context, tenantID, deviceID uuid.UUID) (*Device, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	d, ok := s.devices[deviceID]
+	if !ok || d.TenantID != tenantID {
+		return nil, ErrNotFound
+	}
+	res := d
+	res.Tags = s.getDeviceTagsLocked(d.ID)
+	return &res, nil
 }
 
 func (s *MemoryStore) GetDeviceByAgentID(ctx context.Context, tenantID uuid.UUID, agentID string) (*Device, error) {

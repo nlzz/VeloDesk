@@ -107,7 +107,7 @@ func (h *AdminHandler) HandleAdminTenants(w http.ResponseWriter, r *http.Request
 					Name:         adminName,
 					Email:        req.AdminEmail,
 					PasswordHash: passHash,
-					Role:         database.RoleAdmin,
+					Role:         database.RoleCompanyAdmin,
 					Status:       database.UserStatusActive,
 				}
 				_ = h.store.CreateUser(r.Context(), adminUser)
@@ -270,17 +270,19 @@ func (h *AdminHandler) HandleAdminUsers(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 
-		// Validação e normalização de roles
-		switch req.Role {
-		case database.RoleSuperAdmin, database.RoleLegacySuperAdmin:
-			req.Role = database.RoleSuperAdmin
+		// Validação e normalização estrita dos 5 papéis canônicos (sem fallback silencioso)
+		normRole, ok := database.NormalizeRole(req.Role)
+		if !ok {
+			ErrorResponse(w, http.StatusBadRequest, "Papel (role) inválido")
+			return
+		}
+		req.Role = normRole
+
+		if req.Role == database.RolePlatformProvider {
 			req.TenantID = uuid.Nil
-		case database.RoleAdmin:
-			req.Role = database.RoleAdmin
-		case database.RoleTechnician, database.RoleLegacyTechAttended, database.RoleLegacyTechUnattended:
-			req.Role = database.RoleTechnician
-		default:
-			req.Role = database.RoleTechnician
+		} else if req.TenantID == uuid.Nil {
+			ErrorResponse(w, http.StatusBadRequest, "tenant_id é obrigatório para usuários de tenant")
+			return
 		}
 
 		if req.Status == "" {

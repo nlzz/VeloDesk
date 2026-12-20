@@ -19,7 +19,7 @@ var upgrader = websocket.Upgrader{
 	},
 }
 
-// SetupRouter monta e orquestra todas as rotas da API REST e WebSockets do Hub
+// SetupRouter monta e orquestra todas as rotas da API REST e WebSockets do Hub (Módulo 01 — RBAC Estrito).
 func SetupRouter(
 	mux *http.ServeMux,
 	store database.Store,
@@ -29,105 +29,185 @@ func SetupRouter(
 ) {
 	authHandler := NewAuthHandler(store, cfg, auditMgr)
 	adminHandler := NewAdminHandler(store, cfg)
-	tenantHandler := NewTenantHandler(store)
+	tenantHandler := NewTenantHandler(store, auditMgr)
+	portfolioHandler := NewPortfolioHandler(store, realtimeHub, auditMgr)
+	breakGlassHandler := NewBreakGlassHandler(store, auditMgr)
 	deviceHandler := NewDeviceHandler(store)
-	ticketHandler := NewTicketHandler(store, realtimeHub, auditMgr)
+	ticketHandler := NewTicketHandler(store, realtimeHub, auditMgr, cfg.JWTSecret)
 	sessionHandler := NewSessionHandler(store, auditMgr)
 	auditHandler := NewAuditHandler(store, auditMgr)
 
-	// Middlewares
+	// Middlewares base
 	tenantMiddleware := TenantMiddleware(store)
 	authMiddleware := AuthMiddleware(cfg.JWTSecret)
 	optionalAuth := OptionalAuthMiddleware(cfg.JWTSecret)
-	adminRole := RequireRoles(database.RoleAdmin, database.RoleSuperAdmin, database.RoleLegacySuperAdmin)
-	techRoles := RequireRoles(database.RoleAdmin, database.RoleTechnician, database.RoleTechUnattended, database.RoleTechAttended, database.RoleAuditor, database.RoleSuperAdmin, database.RoleLegacySuperAdmin)
 
-	// 1. Rotas de Autenticação e Branding
+	// Grupos RBAC estritos (sem bypass silencioso para PLATFORM_PROVIDER)
+	providerOnly := RequireRoles(database.RolePlatformProvider)
+	companyAdminOrBreakGlass := RequireRoles(database.RoleCompanyAdmin, database.RolePlatformProvider)
+	operationalRoles := RequireRoles(
+		database.RoleCompanyAdmin,
+		database.RoleCorporateAuditor,
+		database.RoleInternalITSupport,
+		database.RoleSupportAgent,
+		database.RolePlatformProvider,
+	)
+	auditEventsRoles := RequireRoles(database.RoleCompanyAdmin, database.RoleCorporateAuditor, database.RolePlatformProvider)
+	auditVerifyRoles := RequireRoles(database.RoleCompanyAdmin, database.RoleCorporateAuditor, database.RolePlatformProvider)
+	monitoringRoles := RequireRoles(database.RoleCompanyAdmin, database.RoleCorporateAuditor, database.RolePlatformProvider)
+
+	// Middlewares Break-Glass (no-op para usuários de tenant; obrigatórios para PLATFORM_PROVIDER)
+	bgSupport := BreakGlassMiddleware(store, auditMgr, database.BreakGlassScopeSupportDiagnostics)
+	bgAudit := BreakGlassMiddleware(store, auditMgr, database.BreakGlassScopeAuditInspection)
+	bgMonitoring := BreakGlassMiddleware(store, auditMgr, database.BreakGlassScopeMonitoringInspection)
+
+	// 1. Autenticação e Branding Público
 	mux.HandleFunc("/api/v1/auth/login", authHandler.HandleTenantLogin)
 	mux.Handle("/api/v1/auth/me", authMiddleware(http.HandlerFunc(authHandler.HandleMe)))
 	mux.HandleFunc("/api/v1/super-admin/login", authHandler.HandleSuperAdminLogin)
 	mux.HandleFunc("/api/v1/tenants/", tenantHandler.HandleGetPublicTenant)
 
-	// 2. Rotas do Painel Administrativo Master (Super-Admin)
-	superAdminRole := RequireRoles(database.RoleSuperAdmin, database.RoleLegacySuperAdmin)
-	mux.Handle("/api/v1/admin/tenants", authMiddleware(superAdminRole(http.HandlerFunc(adminHandler.HandleAdminTenants))))
-	mux.Handle("/api/v1/admin/tenants/", authMiddleware(superAdminRole(http.HandlerFunc(adminHandler.HandleAdminTenantByID))))
-	mux.Handle("/api/v1/admin/users", authMiddleware(adminRole(http.HandlerFunc(adminHandler.HandleAdminUsers))))
+	// 2. Administração Global Master (Exclusivo PLATFORM_PROVIDER — fecha escalação de COMPANY_ADMIN)
+	mux.Handle("/api/v1/admin/tenants", authMiddleware(providerOnly(http.HandlerFunc(adminHandler.HandleAdminTenants))))
+	mux.Handle("/api/v1/admin/tenants/", authMiddleware(providerOnly(http.HandlerFunc(adminHandler.HandleAdminTenantByID))))
+	mux.Handle("/api/v1/admin/users", authMiddleware(providerOnly(http.HandlerFunc(adminHandler.HandleAdminUsers))))
+	mux.Handle("/api/v1/super-admin/tenants", authMiddleware(providerOnly(http.HandlerFunc(adminHandler.HandleAdminTenants))))
 
-	// Aliases legados para compatibilidade
-	mux.Handle("/api/v1/super-admin/tenants", authMiddleware(superAdminRole(http.HandlerFunc(adminHandler.HandleAdminTenants))))
+	// 3. Governança do Tenant: Usuários, Break-Glass, Empresas-Clientes e Carteiras
+	mux.Handle("/api/v1/tenants/users", tenantMiddleware(authMiddleware(companyAdminOrBreakGlass(bgSupport(http.HandlerFunc(tenantHandler.HandleTenantUsers))))))
+	mux.Handle("/api/v1/break-glass/grants", tenantMiddleware(authMiddleware(RequireRoles(database.RoleCompanyAdmin)(http.HandlerFunc(breakGlassHandler.HandleGrants)))))
+	mux.Handle("/api/v1/break-glass/grants/", tenantMiddleware(authMiddleware(RequireRoles(database.RoleCompanyAdmin)(http.HandlerFunc(breakGlassHandler.HandleGrantAction)))))
 
-	// 3. Usuários do Tenant (Admin do Tenant ou Super Admin)
-	mux.Handle("/api/v1/tenants/users", tenantMiddleware(authMiddleware(adminRole(http.HandlerFunc(tenantHandler.HandleTenantUsers)))))
+	mux.Handle("/api/v1/client-companies", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(portfolioHandler.HandleClientCompanies))))))
+	mux.Handle("/api/v1/client-companies/", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(portfolioHandler.HandleClientCompanyByID))))))
+	mux.Handle("/api/v1/portfolios", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(portfolioHandler.HandlePortfolios))))))
+	mux.Handle("/api/v1/portfolios/", tenantMiddleware(authMiddleware(companyAdminOrBreakGlass(bgSupport(http.HandlerFunc(portfolioHandler.HandlePortfolioByID))))))
 
-	// 4. Dispositivos, Grupos e Tags
-	mux.Handle("/api/v1/devices", tenantMiddleware(authMiddleware(techRoles(http.HandlerFunc(deviceHandler.HandleDevices)))))
-	mux.Handle("/api/v1/devices/", tenantMiddleware(authMiddleware(techRoles(http.HandlerFunc(deviceHandler.HandleDeviceTagAssign)))))
-	mux.Handle("/api/v1/groups", tenantMiddleware(authMiddleware(techRoles(http.HandlerFunc(deviceHandler.HandleGroups)))))
-	mux.Handle("/api/v1/tags", tenantMiddleware(authMiddleware(techRoles(http.HandlerFunc(deviceHandler.HandleTags)))))
+	// 4. Dispositivos, Grupos e Tags (escopados por perfil e carteira)
+	mux.Handle("/api/v1/devices", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(deviceHandler.HandleDevices))))))
+	mux.Handle("/api/v1/devices/", tenantMiddleware(authMiddleware(companyAdminOrBreakGlass(bgSupport(http.HandlerFunc(deviceHandler.HandleDeviceTagAssign))))))
+	mux.Handle("/api/v1/groups", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(deviceHandler.HandleGroups))))))
+	mux.Handle("/api/v1/tags", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(deviceHandler.HandleTags))))))
 
-	// 5. Chamados e Chat Helpdesk (Técnico e abertura pelo cliente)
+	// 5. Chamados e Chat Helpdesk (GET exige JWT; POST valida device/tenant; /:id exige JWT ou ticket_token)
 	mux.HandleFunc("/api/v1/tickets", func(w http.ResponseWriter, r *http.Request) {
 		tenantMiddleware(optionalAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodGet {
-				authMiddleware(techRoles(http.HandlerFunc(ticketHandler.HandleTickets))).ServeHTTP(w, r)
-			} else {
-				// POST pode ser chamado pelo cliente da ponta com tenant_id ou pelo técnico
-				ticketHandler.HandleTickets(w, r)
+				authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(ticketHandler.HandleTickets)))).ServeHTTP(w, r)
+				return
 			}
+			if getClaims(r) != nil && isPlatformProviderRole(getClaims(r).Role) {
+				bgSupport(http.HandlerFunc(ticketHandler.HandleTickets)).ServeHTTP(w, r)
+				return
+			}
+			ticketHandler.HandleTickets(w, r)
 		}))).ServeHTTP(w, r)
 	})
 
 	mux.HandleFunc("/api/v1/tickets/", func(w http.ResponseWriter, r *http.Request) {
 		tenantMiddleware(optionalAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if getClaims(r) != nil && isPlatformProviderRole(getClaims(r).Role) {
+				bgSupport(http.HandlerFunc(ticketHandler.HandleTicketOperations)).ServeHTTP(w, r)
+				return
+			}
 			ticketHandler.HandleTicketOperations(w, r)
 		}))).ServeHTTP(w, r)
 	})
 
-	// 6. Sessões e Transferências de Arquivos
-	mux.Handle("/api/v1/sessions", tenantMiddleware(authMiddleware(techRoles(http.HandlerFunc(sessionHandler.HandleSessions)))))
-	mux.Handle("/api/v1/sessions/", tenantMiddleware(authMiddleware(techRoles(http.HandlerFunc(sessionHandler.HandleSessionOperations)))))
+	// 6. Sessões e Transferências (escopadas por perfil e carteira)
+	mux.Handle("/api/v1/sessions", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(sessionHandler.HandleSessions))))))
+	mux.Handle("/api/v1/sessions/", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(sessionHandler.HandleSessionOperations))))))
 
-	// 7. Trilha de Auditoria Forense e Verificação Criptográfica
-	mux.Handle("/api/v1/audit/events", tenantMiddleware(authMiddleware(techRoles(http.HandlerFunc(auditHandler.HandleAuditEvents)))))
-	mux.Handle("/api/v1/audit/verify", tenantMiddleware(authMiddleware(techRoles(http.HandlerFunc(auditHandler.HandleAuditVerify)))))
+	// 7. Auditoria Forense (PROIBIÇÃO TOTAL para SUPPORT_AGENT e INTERNAL_IT_SUPPORT)
+	mux.Handle("/api/v1/audit/events", tenantMiddleware(authMiddleware(auditEventsRoles(bgAudit(http.HandlerFunc(auditHandler.HandleAuditEvents))))))
+	mux.Handle("/api/v1/audit/verify", tenantMiddleware(authMiddleware(auditVerifyRoles(http.HandlerFunc(auditHandler.HandleAuditVerify)))))
 
-	// 8. WebSocket do Hub em Tempo Real (Chat fora da sessão, notificações push e alertas de tickets)
+	// 8. Monitoramento Corporativo ("Somente Empresa para Funcionários" — barreira RBAC fail-closed desde M1)
+	mux.Handle("/api/v1/monitoring/", tenantMiddleware(authMiddleware(monitoringRoles(bgMonitoring(http.HandlerFunc(HandleMonitoringReserved))))))
+
+	// 9. WebSocket do Hub em Tempo Real (JWT obrigatório para tenantSubs; ticket_token assinado para cliente final)
 	mux.HandleFunc("/ws/hub", func(w http.ResponseWriter, r *http.Request) {
+		tokenStr := r.URL.Query().Get("token")
+		ticketTokenStr := r.URL.Query().Get("ticket_token")
+		ticketIDStr := r.URL.Query().Get("ticket_id")
+
+		var (
+			subTenantID uuid.UUID
+			subUserID   uuid.UUID
+			subRole     string
+			allowedIDs  []uuid.UUID
+			subTicketID uuid.UUID
+		)
+
+		if tokenStr != "" {
+			claims, err := auth.ValidateToken(cfg.JWTSecret, tokenStr)
+			if err != nil {
+				ErrorResponse(w, http.StatusUnauthorized, "Token JWT inválido ou expirado")
+				return
+			}
+			normRole, ok := database.NormalizeRole(claims.Role)
+			if !ok {
+				ErrorResponse(w, http.StatusForbidden, "Papel de usuário inválido")
+				return
+			}
+			subTenantID = claims.TenantID
+			subUserID = claims.UserID
+			subRole = normRole
+
+			if subRole == database.RoleSupportAgent && subTenantID != uuid.Nil {
+				ids, err := store.ListAllowedClientCompanyIDs(r.Context(), subTenantID, subUserID)
+				if err == nil {
+					allowedIDs = ids
+				}
+			}
+		} else if ticketTokenStr != "" {
+			tClaims, err := auth.ValidateTicketToken(cfg.JWTSecret, ticketTokenStr)
+			if err != nil {
+				ErrorResponse(w, http.StatusUnauthorized, "ticket_token inválido ou expirado")
+				return
+			}
+			subRole = "CLIENT"
+			subTicketID = tClaims.TicketID
+		} else {
+			// Fecha inscrição anônima via ?tenant=<slug>
+			ErrorResponse(w, http.StatusUnauthorized, "JWT ou ticket_token válido obrigatório para conectar ao Hub")
+			return
+		}
+
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			log.Printf("[RealtimeHub] Erro de upgrade WebSocket: %v", err)
 			return
 		}
 
-		tokenStr := r.URL.Query().Get("token")
-		tenantSlug := r.URL.Query().Get("tenant")
-		ticketIDStr := r.URL.Query().Get("ticket_id")
-
-		var subTenantID uuid.UUID
-		var subRole = "ANONYMOUS"
-
-		if tokenStr != "" {
-			claims, err := auth.ValidateToken(cfg.JWTSecret, tokenStr)
-			if err == nil {
-				subTenantID = claims.TenantID
-				subRole = claims.Role
-			}
-		}
-
-		if subTenantID == uuid.Nil && tenantSlug != "" {
-			if t, err := store.GetTenantBySlug(r.Context(), tenantSlug); err == nil {
-				subTenantID = t.ID
-			}
-		}
-
 		subID := uuid.New().String()
 		subscriber := hub.NewSubscriber(subID, subTenantID, subRole)
+		subscriber.UserID = subUserID
+		if len(allowedIDs) > 0 {
+			subscriber.SetPortfolio(allowedIDs)
+		}
 		realtimeHub.Register(subscriber)
 
-		if ticketIDStr != "" {
+		if subTicketID != uuid.Nil {
+			realtimeHub.SubscribeTicket(subID, subTicketID)
+		} else if ticketIDStr != "" && subTenantID != uuid.Nil {
 			if tid, err := uuid.Parse(ticketIDStr); err == nil {
-				realtimeHub.SubscribeTicket(subID, tid)
+				if ticket, err := store.GetTicketByID(r.Context(), subTenantID, tid); err == nil {
+					switch subRole {
+					case database.RoleCompanyAdmin, database.RoleCorporateAuditor:
+						realtimeHub.SubscribeTicket(subID, tid)
+					case database.RoleInternalITSupport:
+						if ticket.TerminalProfile == database.TerminalProfileCorporateManaged {
+							realtimeHub.SubscribeTicket(subID, tid)
+						}
+					case database.RoleSupportAgent:
+						if ticket.TerminalProfile == database.TerminalProfileClientOnDemand && ticket.ClientCompanyID != nil {
+							if ok, err := store.HasActivePortfolioAssignment(r.Context(), subTenantID, subUserID, *ticket.ClientCompanyID); err == nil && ok {
+								realtimeHub.SubscribeTicket(subID, tid)
+							}
+						}
+					}
+				}
 			}
 		}
 
@@ -138,7 +218,7 @@ func SetupRouter(
 
 		go hub.PumpSubscriber(conn, subscriber)
 
-		// Loop de leitura mantém a conexão viva até o cliente desconectar
+		// Mantém a conexão aberta até o cliente encerrar
 		for {
 			if _, _, err := conn.ReadMessage(); err != nil {
 				break

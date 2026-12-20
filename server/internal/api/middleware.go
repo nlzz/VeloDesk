@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"velodesk-server/internal/audit"
 	"velodesk-server/internal/auth"
 	"velodesk-server/internal/database"
 )
@@ -14,8 +15,10 @@ import (
 type contextKey string
 
 const (
-	ContextKeyTenant contextKey = "tenant"
-	ContextKeyClaims contextKey = "claims"
+	ContextKeyTenant      contextKey = "tenant"
+	ContextKeyClaims      contextKey = "claims"
+	ContextKeyBreakGlass  contextKey = "break_glass_grant"
+	ContextKeyTicketToken contextKey = "ticket_token_claims"
 )
 
 // JSONResponse envia resposta em JSON com código de status HTTP.
@@ -38,7 +41,7 @@ func CORSMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Tenant-Slug, X-Tenant-ID")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Tenant-Slug, X-Tenant-ID, X-Ticket-Token")
 
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)
@@ -49,26 +52,36 @@ func CORSMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// isSuperAdminRole verifica se o papel possui privilégios de SuperAdmin.
-func isSuperAdminRole(role string) bool {
-	return role == database.RoleSuperAdmin ||
-		role == database.RoleLegacySuperAdmin ||
-		role == "SUPERADMIN" ||
-		role == "SUPER_ADMIN"
+func getClaims(r *http.Request) *auth.JWTClaims {
+	if claimsVal := r.Context().Value(ContextKeyClaims); claimsVal != nil {
+		if c, ok := claimsVal.(*auth.JWTClaims); ok {
+			return c
+		}
+	}
+	return nil
+}
+
+func canonicalRole(claims *auth.JWTClaims) string {
+	if claims == nil {
+		return ""
+	}
+	norm, ok := database.NormalizeRole(claims.Role)
+	if !ok {
+		return ""
+	}
+	return norm
+}
+
+// isPlatformProviderRole verifica se o papel representa o provedor global.
+func isPlatformProviderRole(role string) bool {
+	return database.IsPlatformProviderRole(role)
 }
 
 // GetEffectiveTenantID determina o TenantID aplicável à requisição.
-// Para técnicos e administradores de um escritório, retorna o TenantID de suas claims JWT.
-// Para SuperAdmins (cujo TenantID é global/nulo), resolve o Tenant ativo através
-// do contexto carregado pelo TenantMiddleware (X-Tenant-Slug, X-Tenant-ID ou parâmetros da URL).
-// Em requisições de clientes públicos (abertura de ticket), utiliza o Tenant do contexto.
+// Usuários de tenant ficam rigidamente presos ao TenantID do próprio JWT.
+// PLATFORM_PROVIDER resolve o Tenant pelo contexto (headers/query), ficando sujeito ao BreakGlassMiddleware.
 func GetEffectiveTenantID(r *http.Request) uuid.UUID {
-	var claims *auth.JWTClaims
-	if claimsVal := r.Context().Value(ContextKeyClaims); claimsVal != nil {
-		if c, ok := claimsVal.(*auth.JWTClaims); ok {
-			claims = c
-		}
-	}
+	claims := getClaims(r)
 
 	var contextTenantID uuid.UUID
 	if tenantVal := r.Context().Value(ContextKeyTenant); tenantVal != nil {
@@ -77,8 +90,7 @@ func GetEffectiveTenantID(r *http.Request) uuid.UUID {
 		}
 	}
 
-	// 1. Se for SuperAdmin auditando um tenant específico
-	if claims != nil && isSuperAdminRole(claims.Role) {
+	if claims != nil && isPlatformProviderRole(claims.Role) {
 		if contextTenantID != uuid.Nil {
 			return contextTenantID
 		}
@@ -92,23 +104,14 @@ func GetEffectiveTenantID(r *http.Request) uuid.UUID {
 				return parsed
 			}
 		}
-		if claims.TenantID != uuid.Nil {
-			return claims.TenantID
-		}
 		return uuid.Nil
 	}
 
-	// 2. Se for usuário autenticado comum com TenantID associado
 	if claims != nil && claims.TenantID != uuid.Nil {
 		return claims.TenantID
 	}
 
-	// 3. Se for requisição com Tenant no contexto (ex: rotas de tickets ou públicas)
-	if contextTenantID != uuid.Nil {
-		return contextTenantID
-	}
-
-	return uuid.Nil
+	return contextTenantID
 }
 
 // TenantMiddleware extrai o tenant a partir do slug ou cabeçalho.
@@ -149,7 +152,7 @@ func TenantMiddleware(store database.Store) func(http.Handler) http.Handler {
 	}
 }
 
-// AuthMiddleware valida o token JWT e popula as claims no contexto.
+// AuthMiddleware valida o token JWT, normaliza seu papel e popula as claims no contexto.
 func AuthMiddleware(jwtSecret string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -166,10 +169,16 @@ func AuthMiddleware(jwtSecret string) func(http.Handler) http.Handler {
 				return
 			}
 
-			// Se houver tenant no contexto da requisição, assegura que coincide
+			norm, ok := database.NormalizeRole(claims.Role)
+			if !ok {
+				ErrorResponse(w, http.StatusForbidden, "Papel de usuário inválido")
+				return
+			}
+			claims.Role = norm
+
 			if tenantVal := r.Context().Value(ContextKeyTenant); tenantVal != nil {
 				tenant := tenantVal.(*database.Tenant)
-				if !isSuperAdminRole(claims.Role) && claims.TenantID != tenant.ID {
+				if !isPlatformProviderRole(claims.Role) && claims.TenantID != tenant.ID {
 					ErrorResponse(w, http.StatusForbidden, "Acesso negado para este Tenant")
 					return
 				}
@@ -189,8 +198,11 @@ func OptionalAuthMiddleware(jwtSecret string) func(http.Handler) http.Handler {
 			if authHeader != "" && strings.HasPrefix(authHeader, "Bearer ") {
 				tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
 				if claims, err := auth.ValidateToken(jwtSecret, tokenStr); err == nil {
-					ctx := context.WithValue(r.Context(), ContextKeyClaims, claims)
-					r = r.WithContext(ctx)
+					if norm, ok := database.NormalizeRole(claims.Role); ok {
+						claims.Role = norm
+						ctx := context.WithValue(r.Context(), ContextKeyClaims, claims)
+						r = r.WithContext(ctx)
+					}
 				}
 			}
 			next.ServeHTTP(w, r)
@@ -198,28 +210,83 @@ func OptionalAuthMiddleware(jwtSecret string) func(http.Handler) http.Handler {
 	}
 }
 
-// RequireRoles restringe a rota para roles específicas.
+// RequireRoles restringe a rota exclusivamente aos papéis canônicos listados (fail-closed,
+// sem bypass automático silencioso para PLATFORM_PROVIDER).
 func RequireRoles(allowedRoles ...string) func(http.Handler) http.Handler {
-	roleMap := make(map[string]bool)
+	roleMap := make(map[string]bool, len(allowedRoles))
 	for _, r := range allowedRoles {
-		roleMap[r] = true
+		if norm, ok := database.NormalizeRole(r); ok {
+			roleMap[norm] = true
+		}
 	}
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			claimsVal := r.Context().Value(ContextKeyClaims)
-			if claimsVal == nil {
+			claims := getClaims(r)
+			if claims == nil {
 				ErrorResponse(w, http.StatusUnauthorized, "Não autenticado")
 				return
 			}
 
-			claims := claimsVal.(*auth.JWTClaims)
-			if claims.Role == database.RoleSuperAdmin || claims.Role == database.RoleLegacySuperAdmin || claims.Role == "SUPERADMIN" || claims.Role == "SUPER_ADMIN" || roleMap[claims.Role] {
+			norm, ok := database.NormalizeRole(claims.Role)
+			if !ok || !roleMap[norm] {
+				ErrorResponse(w, http.StatusForbidden, "Permissão insuficiente para esta ação")
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// BreakGlassMiddleware bloqueia qualquer acesso operacional ou nominal de PLATFORM_PROVIDER
+// a um tenant sem concessão ativa em provider_break_glass_grants, emitindo trilha forense obrigatória.
+func BreakGlassMiddleware(store database.Store, auditMgr *audit.Manager, requiredScope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims := getClaims(r)
+			if claims == nil || !isPlatformProviderRole(claims.Role) {
 				next.ServeHTTP(w, r)
 				return
 			}
 
-			ErrorResponse(w, http.StatusForbidden, "Permissão insuficiente para esta ação")
+			tenantID := GetEffectiveTenantID(r)
+			if tenantID == uuid.Nil {
+				ErrorResponse(w, http.StatusUnauthorized, "Tenant não identificado para acesso break-glass")
+				return
+			}
+
+			grant, err := store.GetActiveBreakGlassGrant(r.Context(), tenantID, claims.UserID, requiredScope)
+			if err != nil || grant == nil {
+				ErrorResponse(w, http.StatusForbidden, "Acesso negado: requer concessão break-glass ativa aprovada pelo administrador do tenant")
+				return
+			}
+
+			if auditMgr != nil {
+				_, _ = auditMgr.RecordEvent(r.Context(), store, tenantID, audit.EventBreakGlassAccess, map[string]interface{}{
+					"grant_id":         grant.ID.String(),
+					"provider_user_id": claims.UserID.String(),
+					"scope":            requiredScope,
+					"method":           r.Method,
+					"path":             r.URL.Path,
+				})
+			}
+
+			ctx := context.WithValue(r.Context(), ContextKeyBreakGlass, grant)
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// allowedCompanySet carrega o conjunto de empresas-clientes ativas na carteira do SUPPORT_AGENT.
+func allowedCompanySet(ctx context.Context, store database.Store, tenantID uuid.UUID, claims *auth.JWTClaims) (map[uuid.UUID]bool, error) {
+	ids, err := store.ListAllowedClientCompanyIDs(ctx, tenantID, claims.UserID)
+	if err != nil {
+		return nil, err
+	}
+	res := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		res[id] = true
+	}
+	return res, nil
 }

@@ -1,8 +1,9 @@
--- VeloDesk v2.0 Enterprise Multi-Tenant Schema with Forcible Row-Level Security (RLS)
+-- VeloDesk v2.1 Enterprise Multi-Tenant Schema with Forcible Row-Level Security (RLS)
+-- Módulo 01: Identidade, Multi-Tenancy, RBAC Estrito, Carteira de Clientes e Break-Glass
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
--- 1. Tenants (Empresas / Organizações)
+-- 1. Tenants (Empresas Contratantes)
 CREATE TABLE IF NOT EXISTS tenants (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     name VARCHAR(255) NOT NULL,
@@ -15,7 +16,7 @@ CREATE TABLE IF NOT EXISTS tenants (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
--- 2. Users (Técnicos, Admins, Super-Admins)
+-- 2. Users (Papel único canônico por conta)
 CREATE TABLE IF NOT EXISTS users (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE,
@@ -30,52 +31,104 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(LOWER(email));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_tenant_email ON users(tenant_id, LOWER(email)) WHERE tenant_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_provider_email ON users(LOWER(email)) WHERE tenant_id IS NULL;
 
--- 3. Device Groups (Hierarquia de Pastas / Unidades)
+-- 3. Client Companies (Empresas-clientes finais atendidas pelo Tenant)
+CREATE TABLE IF NOT EXISTS client_companies (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    name VARCHAR(255) NOT NULL,
+    slug VARCHAR(100) NOT NULL,
+    document_number VARCHAR(32) DEFAULT '',
+    default_consent_policy VARCHAR(32) NOT NULL DEFAULT 'SWITCH_AND_CODE'
+        CHECK (default_consent_policy IN ('CODE_ONLY', 'SWITCH_ONLY', 'SWITCH_AND_CODE')),
+    status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE'
+        CHECK (status IN ('ACTIVE', 'SUSPENDED')),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    UNIQUE(tenant_id, name),
+    UNIQUE(tenant_id, slug)
+);
+
+-- 4. Portfolio Assignments (Carteira N:N SUPPORT_AGENT <-> client_companies)
+CREATE TABLE IF NOT EXISTS portfolio_assignments (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_company_id UUID NOT NULL REFERENCES client_companies(id) ON DELETE CASCADE,
+    assigned_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE'
+        CHECK (status IN ('ACTIVE', 'REVOKED')),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    revoked_at TIMESTAMP WITH TIME ZONE,
+    UNIQUE(tenant_id, user_id, client_company_id)
+);
+
+-- 5. Device Groups (Hierarquia de Pastas / Unidades com escopo de perfil)
 CREATE TABLE IF NOT EXISTS device_groups (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     name VARCHAR(255) NOT NULL,
     parent_id UUID REFERENCES device_groups(id) ON DELETE SET NULL,
+    terminal_profile VARCHAR(32) DEFAULT '',
+    client_company_id UUID REFERENCES client_companies(id) ON DELETE CASCADE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
--- 4. Tags (Etiquetas Coloridas)
+-- 6. Tags (Etiquetas Coloridas com escopo de perfil)
 CREATE TABLE IF NOT EXISTS tags (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     name VARCHAR(100) NOT NULL,
     color_hex VARCHAR(16) DEFAULT '#3B82F6',
+    terminal_profile VARCHAR(32) DEFAULT '',
+    client_company_id UUID REFERENCES client_companies(id) ON DELETE CASCADE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     UNIQUE(tenant_id, name)
 );
 
--- 5. Devices (Máquinas / Agentes)
+-- 7. Devices (Máquinas / Agentes com perfil obrigatório)
 CREATE TABLE IF NOT EXISTS devices (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     group_id UUID REFERENCES device_groups(id) ON DELETE SET NULL,
-    agent_id VARCHAR(64) UNIQUE NOT NULL,
+    agent_id VARCHAR(64) NOT NULL,
     hostname VARCHAR(255) NOT NULL,
     os_info VARCHAR(255) DEFAULT '',
     status VARCHAR(32) DEFAULT 'OFFLINE',
+    terminal_profile VARCHAR(32) NOT NULL DEFAULT 'CORPORATE_MANAGED'
+        CHECK (terminal_profile IN ('CLIENT_ON_DEMAND', 'CORPORATE_MANAGED')),
+    client_company_id UUID REFERENCES client_companies(id) ON DELETE RESTRICT,
+    assigned_employee_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
     last_seen TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    UNIQUE(tenant_id, agent_id),
+    CHECK (
+        (terminal_profile = 'CLIENT_ON_DEMAND' AND client_company_id IS NOT NULL)
+        OR
+        (terminal_profile = 'CORPORATE_MANAGED' AND client_company_id IS NULL)
+    )
 );
 
--- 6. Device Tags (Mapeamento N:N)
+-- 8. Device Tags (Mapeamento N:N com tenant_id e RLS próprio)
 CREATE TABLE IF NOT EXISTS device_tags (
+    tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
     tag_id UUID NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
     PRIMARY KEY (device_id, tag_id)
 );
 
--- 7. Tickets (Chamados de Helpdesk)
+-- 9. Tickets (Chamados de Helpdesk com escopo desnormalizado e agent_id)
 CREATE TABLE IF NOT EXISTS tickets (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     device_id UUID REFERENCES devices(id) ON DELETE SET NULL,
+    agent_id VARCHAR(64) DEFAULT '',
+    terminal_profile VARCHAR(32) NOT NULL DEFAULT 'CLIENT_ON_DEMAND'
+        CHECK (terminal_profile IN ('CLIENT_ON_DEMAND', 'CORPORATE_MANAGED')),
+    client_company_id UUID REFERENCES client_companies(id) ON DELETE RESTRICT,
     requester_name VARCHAR(255) NOT NULL,
     subject VARCHAR(255) NOT NULL,
     status VARCHAR(32) DEFAULT 'PENDING',
@@ -84,7 +137,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
--- 8. Ticket Messages (Mensagens de Chat do Chamado)
+-- 10. Ticket Messages (Mensagens de Chat do Chamado)
 CREATE TABLE IF NOT EXISTS ticket_messages (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -95,20 +148,24 @@ CREATE TABLE IF NOT EXISTS ticket_messages (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
--- 9. Sessions (Sessões Remotas & Auditoria)
+-- 11. Sessions (Sessões Remotas com escopo desnormalizado e tech_name)
 CREATE TABLE IF NOT EXISTS sessions (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     session_id VARCHAR(64) NOT NULL,
     agent_id VARCHAR(64) NOT NULL,
+    terminal_profile VARCHAR(32) NOT NULL DEFAULT 'CLIENT_ON_DEMAND'
+        CHECK (terminal_profile IN ('CLIENT_ON_DEMAND', 'CORPORATE_MANAGED')),
+    client_company_id UUID REFERENCES client_companies(id) ON DELETE RESTRICT,
     tech_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    tech_name VARCHAR(255) DEFAULT '',
     status VARCHAR(32) DEFAULT 'ACTIVE',
     started_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     ended_at TIMESTAMP WITH TIME ZONE,
     duration_seconds INT DEFAULT 0
 );
 
--- 10. File Transfers (Auditoria de Arquivos com SHA-256)
+-- 12. File Transfers (Auditoria de Arquivos com SHA-256)
 CREATE TABLE IF NOT EXISTS file_transfers (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -121,7 +178,7 @@ CREATE TABLE IF NOT EXISTS file_transfers (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
--- 11. Audit Events (Cadeia de Hash Tamper-Evident)
+-- 13. Audit Events (Cadeia de Hash Tamper-Evident)
 CREATE TABLE IF NOT EXISTS audit_events (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -135,11 +192,47 @@ CREATE TABLE IF NOT EXISTS audit_events (
     UNIQUE(tenant_id, sequence_number)
 );
 
+-- 14. Provider Break-Glass Grants (Governança LGPD para acesso temporário do provedor)
+CREATE TABLE IF NOT EXISTS provider_break_glass_grants (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    provider_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    approved_by_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    scope VARCHAR(64) NOT NULL
+        CHECK (scope IN ('SUPPORT_DIAGNOSTICS', 'AUDIT_INSPECTION', 'MONITORING_INSPECTION')),
+    reason TEXT NOT NULL,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    revoked_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- =========================================================================
+-- MIGRAÇÕES INCREMENTAIS IDEMPOTENTES (BANCOS V2.0 EXISTENTES)
+-- =========================================================================
+ALTER TABLE device_groups ADD COLUMN IF NOT EXISTS terminal_profile VARCHAR(32) DEFAULT '';
+ALTER TABLE device_groups ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES client_companies(id) ON DELETE CASCADE;
+
+ALTER TABLE tags ADD COLUMN IF NOT EXISTS terminal_profile VARCHAR(32) DEFAULT '';
+ALTER TABLE tags ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES client_companies(id) ON DELETE CASCADE;
+
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS terminal_profile VARCHAR(32) NOT NULL DEFAULT 'CORPORATE_MANAGED';
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES client_companies(id) ON DELETE RESTRICT;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS assigned_employee_user_id UUID REFERENCES users(id) ON DELETE SET NULL;
+
+ALTER TABLE device_tags ADD COLUMN IF NOT EXISTS tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE;
+
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS agent_id VARCHAR(64) DEFAULT '';
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS terminal_profile VARCHAR(32) NOT NULL DEFAULT 'CLIENT_ON_DEMAND';
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES client_companies(id) ON DELETE RESTRICT;
+
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS terminal_profile VARCHAR(32) NOT NULL DEFAULT 'CLIENT_ON_DEMAND';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES client_companies(id) ON DELETE RESTRICT;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS tech_name VARCHAR(255) DEFAULT '';
+
 -- =========================================================================
 -- CONFIGURAÇÃO MANDATÓRIA DE ROW-LEVEL SECURITY (RLS) FORÇADO
 -- =========================================================================
 
--- users
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE users FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_users_tenant_isolation ON users;
@@ -147,7 +240,20 @@ CREATE POLICY rls_users_tenant_isolation ON users
     AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
--- device_groups
+ALTER TABLE client_companies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE client_companies FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS rls_client_companies_tenant_isolation ON client_companies;
+CREATE POLICY rls_client_companies_tenant_isolation ON client_companies
+    AS RESTRICTIVE
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
+
+ALTER TABLE portfolio_assignments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE portfolio_assignments FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS rls_portfolio_assignments_tenant_isolation ON portfolio_assignments;
+CREATE POLICY rls_portfolio_assignments_tenant_isolation ON portfolio_assignments
+    AS RESTRICTIVE
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
+
 ALTER TABLE device_groups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE device_groups FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_device_groups_tenant_isolation ON device_groups;
@@ -155,7 +261,6 @@ CREATE POLICY rls_device_groups_tenant_isolation ON device_groups
     AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
--- tags
 ALTER TABLE tags ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tags FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_tags_tenant_isolation ON tags;
@@ -163,7 +268,6 @@ CREATE POLICY rls_tags_tenant_isolation ON tags
     AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
--- devices
 ALTER TABLE devices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE devices FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_devices_tenant_isolation ON devices;
@@ -171,7 +275,13 @@ CREATE POLICY rls_devices_tenant_isolation ON devices
     AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
--- tickets
+ALTER TABLE device_tags ENABLE ROW LEVEL SECURITY;
+ALTER TABLE device_tags FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS rls_device_tags_tenant_isolation ON device_tags;
+CREATE POLICY rls_device_tags_tenant_isolation ON device_tags
+    AS RESTRICTIVE
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
+
 ALTER TABLE tickets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tickets FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_tickets_tenant_isolation ON tickets;
@@ -179,7 +289,6 @@ CREATE POLICY rls_tickets_tenant_isolation ON tickets
     AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
--- ticket_messages
 ALTER TABLE ticket_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ticket_messages FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_ticket_messages_tenant_isolation ON ticket_messages;
@@ -187,7 +296,6 @@ CREATE POLICY rls_ticket_messages_tenant_isolation ON ticket_messages
     AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
--- sessions
 ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sessions FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_sessions_tenant_isolation ON sessions;
@@ -195,7 +303,6 @@ CREATE POLICY rls_sessions_tenant_isolation ON sessions
     AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
--- file_transfers
 ALTER TABLE file_transfers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE file_transfers FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_file_transfers_tenant_isolation ON file_transfers;
@@ -203,10 +310,16 @@ CREATE POLICY rls_file_transfers_tenant_isolation ON file_transfers
     AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
--- audit_events
 ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_events FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_audit_events_tenant_isolation ON audit_events;
 CREATE POLICY rls_audit_events_tenant_isolation ON audit_events
+    AS RESTRICTIVE
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
+
+ALTER TABLE provider_break_glass_grants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE provider_break_glass_grants FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS rls_provider_break_glass_tenant_isolation ON provider_break_glass_grants;
+CREATE POLICY rls_provider_break_glass_tenant_isolation ON provider_break_glass_grants
     AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);

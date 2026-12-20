@@ -93,24 +93,26 @@ func (h *AuthHandler) HandleTenantLogin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	token, err := auth.GenerateToken(h.cfg.JWTSecret, user.TenantID, user.ID, user.Name, user.Email, user.Role, 24*time.Hour)
+	normRole, ok := database.NormalizeRole(user.Role)
+	if !ok {
+		ErrorResponse(w, http.StatusForbidden, "Papel de usuário inválido")
+		return
+	}
+
+	token, err := auth.GenerateToken(h.cfg.JWTSecret, user.TenantID, user.ID, user.Name, user.Email, normRole, 24*time.Hour)
 	if err != nil {
 		ErrorResponse(w, http.StatusInternalServerError, "Falha ao gerar sessão")
 		return
 	}
 
-	// Registra evento de login na auditoria se houver tenant
+	// Registra evento de login atomicamente na auditoria se houver tenant
 	if tenant != nil {
-		lastEvt, _ := h.store.GetLastAuditEvent(r.Context(), tenant.ID)
-		auditEvt, err := h.auditMgr.CreateAuditEvent(tenant.ID, lastEvt, "AUTH_LOGIN", map[string]interface{}{
+		_, _ = h.auditMgr.RecordEvent(r.Context(), h.store, tenant.ID, audit.EventAuthLogin, map[string]interface{}{
 			"user_id": user.ID.String(),
 			"email":   user.Email,
-			"role":    user.Role,
+			"role":    normRole,
 			"ip":      r.RemoteAddr,
-		}, time.Now().UTC())
-		if err == nil {
-			_ = h.store.AppendAuditEvent(r.Context(), auditEvt)
-		}
+		})
 	}
 
 	resp := map[string]interface{}{
@@ -120,7 +122,7 @@ func (h *AuthHandler) HandleTenantLogin(w http.ResponseWriter, r *http.Request) 
 			"tenant_id": user.TenantID,
 			"name":      user.Name,
 			"email":     user.Email,
-			"role":      user.Role,
+			"role":      normRole,
 			"status":    user.Status,
 		},
 	}
@@ -205,7 +207,10 @@ func (h *AuthHandler) HandleSuperAdminLogin(w http.ResponseWriter, r *http.Reque
 	}
 
 	superAdminID := uuid.New()
-	token, err := auth.GenerateToken(h.cfg.JWTSecret, uuid.Nil, superAdminID, "Super Administrator", "admin@velodesk.global", database.RoleSuperAdmin, 12*time.Hour)
+	if existing, err := h.store.GetUserByEmailGlobal(r.Context(), "admin@velodesk.com"); err == nil && existing != nil && database.IsPlatformProviderRole(existing.Role) {
+		superAdminID = existing.ID
+	}
+	token, err := auth.GenerateToken(h.cfg.JWTSecret, uuid.Nil, superAdminID, "Super Administrator", "admin@velodesk.global", database.RolePlatformProvider, 12*time.Hour)
 	if err != nil {
 		ErrorResponse(w, http.StatusInternalServerError, "Erro ao gerar token")
 		return
@@ -217,7 +222,7 @@ func (h *AuthHandler) HandleSuperAdminLogin(w http.ResponseWriter, r *http.Reque
 			"id":    superAdminID,
 			"name":  "Super Administrator",
 			"email": "admin@velodesk.global",
-			"role":  database.RoleSuperAdmin,
+			"role":  database.RolePlatformProvider,
 		},
 	})
 }

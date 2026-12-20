@@ -122,7 +122,24 @@ func TestAPILoginAndBranding(t *testing.T) {
 }
 
 func TestAPITicketsAndAuditTrail(t *testing.T) {
-	mux, _, cfg, tenant, user := setupTestServer(t)
+	mux, store, cfg, tenant, user := setupTestServer(t)
+
+	// Cria empresa-cliente e atribui à carteira do técnico para atendimento autorizado
+	cc := &database.ClientCompany{
+		TenantID: tenant.ID,
+		Name:     "Cliente SPED",
+		Slug:     "cliente-sped",
+	}
+	if err := store.CreateClientCompany(context.Background(), cc); err != nil {
+		t.Fatalf("Erro ao criar empresa-cliente: %v", err)
+	}
+	if err := store.AssignPortfolio(context.Background(), &database.PortfolioAssignment{
+		TenantID:        tenant.ID,
+		UserID:          user.ID,
+		ClientCompanyID: cc.ID,
+	}); err != nil {
+		t.Fatalf("Erro ao atribuir carteira: %v", err)
+	}
 
 	// Gera token direto para o técnico
 	token, err := auth.GenerateToken(cfg.JWTSecret, tenant.ID, user.ID, user.Name, user.Email, user.Role, 1*time.Hour)
@@ -130,12 +147,13 @@ func TestAPITicketsAndAuditTrail(t *testing.T) {
 		t.Fatalf("Erro ao gerar token: %v", err)
 	}
 
-	// 1. Cliente abre chamado via POST /api/v1/tickets
+	// 1. Cliente abre chamado via POST /api/v1/tickets vinculado à empresa-cliente
 	ticketBody, _ := json.Marshal(map[string]interface{}{
-		"subject":         "Erro no SPED Fiscal",
-		"requester_name":  "Maria Financeiro",
-		"agent_id":        "123-456-789",
-		"screenshot_data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+		"subject":           "Erro no SPED Fiscal",
+		"requester_name":    "Maria Financeiro",
+		"agent_id":          "123-456-789",
+		"client_company_id": cc.ID.String(),
+		"screenshot_data":   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
 	})
 	ticketReq := httptest.NewRequest(http.MethodPost, "/api/v1/tickets", bytes.NewReader(ticketBody))
 	ticketReq.Header.Set("Content-Type", "application/json")
@@ -169,9 +187,23 @@ func TestAPITicketsAndAuditTrail(t *testing.T) {
 		t.Fatalf("Falha ao enviar mensagem de chat: %d - %s", msgRR.Code, msgRR.Body.String())
 	}
 
-	// 3. Validação da Trilha Forense Tamper-Evident (/api/v1/audit/verify)
+	// 3. Validação da Trilha Forense Tamper-Evident (/api/v1/audit/verify):
+	//    SUPPORT_AGENT deve receber 403 Forbidden; COMPANY_ADMIN recebe 200 OK com cadeia íntegra.
+	techVerifyReq := httptest.NewRequest(http.MethodGet, "/api/v1/audit/verify", nil)
+	techVerifyReq.Header.Set("Authorization", "Bearer "+token)
+	techVerifyReq.Header.Set("X-Tenant-Slug", tenant.Slug)
+	techVerifyRR := httptest.NewRecorder()
+	mux.ServeHTTP(techVerifyRR, techVerifyReq)
+	if techVerifyRR.Code != http.StatusForbidden {
+		t.Fatalf("Esperava 403 Forbidden para técnico em /api/v1/audit/verify, obteve %d", techVerifyRR.Code)
+	}
+
+	adminToken, err := auth.GenerateToken(cfg.JWTSecret, tenant.ID, uuid.New(), "Admin Alfa", "admin@alfa.com", database.RoleCompanyAdmin, 1*time.Hour)
+	if err != nil {
+		t.Fatalf("Erro ao gerar token admin: %v", err)
+	}
 	verifyReq := httptest.NewRequest(http.MethodGet, "/api/v1/audit/verify", nil)
-	verifyReq.Header.Set("Authorization", "Bearer "+token)
+	verifyReq.Header.Set("Authorization", "Bearer "+adminToken)
 	verifyReq.Header.Set("X-Tenant-Slug", tenant.Slug)
 	verifyRR := httptest.NewRecorder()
 	mux.ServeHTTP(verifyRR, verifyReq)
@@ -325,15 +357,34 @@ func TestSuperAdminAndAuthEndpoints(t *testing.T) {
 		t.Fatalf("GET /admin/users falhou: %d - %s", listUsersRR.Code, listUsersRR.Body.String())
 	}
 
-	// 10. Super-Admin audita o tenant 'escritorio-alfa' via X-Tenant-Slug
+	// 10. Sem grant Break-Glass ativo, PLATFORM_PROVIDER recebe 403 em /api/v1/tickets
 	superAuditTicketsReq := httptest.NewRequest(http.MethodGet, "/api/v1/tickets", nil)
 	superAuditTicketsReq.Header.Set("Authorization", "Bearer "+superToken)
 	superAuditTicketsReq.Header.Set("X-Tenant-Slug", tenant.Slug)
 	superAuditTicketsRR := httptest.NewRecorder()
 	mux.ServeHTTP(superAuditTicketsRR, superAuditTicketsReq)
 
-	if superAuditTicketsRR.Code != http.StatusOK {
-		t.Fatalf("SuperAdmin GET /api/v1/tickets com X-Tenant-Slug falhou: %d - %s", superAuditTicketsRR.Code, superAuditTicketsRR.Body.String())
+	if superAuditTicketsRR.Code != http.StatusForbidden {
+		t.Fatalf("Esperava 403 Forbidden para PLATFORM_PROVIDER sem break-glass em /api/v1/tickets, obteve %d - %s", superAuditTicketsRR.Code, superAuditTicketsRR.Body.String())
+	}
+
+	// Concede Break-Glass aprovado pelo COMPANY_ADMIN e valida acesso auditado
+	_ = store.CreateBreakGlassGrant(context.Background(), &database.ProviderBreakGlassGrant{
+		TenantID:         tenant.ID,
+		ProviderUserID:   superAdmin.ID,
+		ApprovedByUserID: user.ID,
+		Scope:            database.BreakGlassScopeSupportDiagnostics,
+		Reason:           "Suporte emergencial validado em teste",
+		ExpiresAt:        time.Now().UTC().Add(30 * time.Minute),
+	})
+
+	superAuditTicketsReq2 := httptest.NewRequest(http.MethodGet, "/api/v1/tickets", nil)
+	superAuditTicketsReq2.Header.Set("Authorization", "Bearer "+superToken)
+	superAuditTicketsReq2.Header.Set("X-Tenant-Slug", tenant.Slug)
+	superAuditTicketsRR2 := httptest.NewRecorder()
+	mux.ServeHTTP(superAuditTicketsRR2, superAuditTicketsReq2)
+	if superAuditTicketsRR2.Code != http.StatusOK {
+		t.Fatalf("PLATFORM_PROVIDER com break-glass ativo falhou em /api/v1/tickets: %d - %s", superAuditTicketsRR2.Code, superAuditTicketsRR2.Body.String())
 	}
 
 	// 11. Super-Admin cria grupo e tag no tenant 'escritorio-alfa'

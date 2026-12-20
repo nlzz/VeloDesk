@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"velodesk-server/internal/audit"
-	"velodesk-server/internal/auth"
 	"velodesk-server/internal/database"
 )
 
@@ -24,19 +23,34 @@ func NewSessionHandler(store database.Store, auditMgr *audit.Manager) *SessionHa
 	}
 }
 
-// HandleSessions gerencia listagem e início de sessões de controle remoto
+func (h *SessionHandler) canAccessSession(r *http.Request, tenantID uuid.UUID, s *database.SessionLog) bool {
+	claims := getClaims(r)
+	role := canonicalRole(claims)
+	switch role {
+	case database.RoleCompanyAdmin, database.RoleCorporateAuditor, database.RolePlatformProvider:
+		return true
+	case database.RoleInternalITSupport:
+		return s.TerminalProfile == database.TerminalProfileCorporateManaged
+	case database.RoleSupportAgent:
+		if s.TerminalProfile != database.TerminalProfileClientOnDemand || s.ClientCompanyID == nil {
+			return false
+		}
+		ok, err := h.store.HasActivePortfolioAssignment(r.Context(), tenantID, claims.UserID, *s.ClientCompanyID)
+		return err == nil && ok
+	default:
+		return false
+	}
+}
+
+// HandleSessions gerencia listagem escopada e início de sessões de controle remoto.
 func (h *SessionHandler) HandleSessions(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetEffectiveTenantID(r)
 	if tenantID == uuid.Nil {
 		ErrorResponse(w, http.StatusBadRequest, "Tenant não identificado")
 		return
 	}
-
-	claimsVal := r.Context().Value(ContextKeyClaims)
-	var claims *auth.JWTClaims
-	if claimsVal != nil {
-		claims = claimsVal.(*auth.JWTClaims)
-	}
+	claims := getClaims(r)
+	role := canonicalRole(claims)
 
 	switch r.Method {
 	case http.MethodGet:
@@ -45,12 +59,38 @@ func (h *SessionHandler) HandleSessions(w http.ResponseWriter, r *http.Request) 
 			ErrorResponse(w, http.StatusInternalServerError, "Erro ao listar sessões")
 			return
 		}
-		if sessions == nil {
-			sessions = []database.SessionLog{}
+
+		filtered := make([]database.SessionLog, 0, len(sessions))
+		switch role {
+		case database.RoleSupportAgent:
+			allowed, err := allowedCompanySet(r.Context(), h.store, tenantID, claims)
+			if err != nil {
+				ErrorResponse(w, http.StatusInternalServerError, "Erro ao carregar carteira")
+				return
+			}
+			for _, s := range sessions {
+				if s.TerminalProfile == database.TerminalProfileClientOnDemand &&
+					s.ClientCompanyID != nil &&
+					allowed[*s.ClientCompanyID] {
+					filtered = append(filtered, s)
+				}
+			}
+		case database.RoleInternalITSupport:
+			for _, s := range sessions {
+				if s.TerminalProfile == database.TerminalProfileCorporateManaged {
+					filtered = append(filtered, s)
+				}
+			}
+		default:
+			filtered = sessions
 		}
-		JSONResponse(w, http.StatusOK, sessions)
+		JSONResponse(w, http.StatusOK, filtered)
 
 	case http.MethodPost:
+		if role == database.RoleCorporateAuditor {
+			ErrorResponse(w, http.StatusForbidden, "Auditor possui apenas permissão de leitura")
+			return
+		}
 		var req struct {
 			SessionID string `json:"session_id"`
 			AgentID   string `json:"agent_id"`
@@ -59,23 +99,51 @@ func (h *SessionHandler) HandleSessions(w http.ResponseWriter, r *http.Request) 
 			ErrorResponse(w, http.StatusBadRequest, "Payload inválido")
 			return
 		}
+		if req.SessionID == "" || req.AgentID == "" {
+			ErrorResponse(w, http.StatusBadRequest, "session_id e agent_id são obrigatórios")
+			return
+		}
+
+		dev, err := h.store.GetDeviceByAgentID(r.Context(), tenantID, req.AgentID)
+		if err != nil {
+			ErrorResponse(w, http.StatusNotFound, "Dispositivo não encontrado neste tenant")
+			return
+		}
+
+		if role == database.RoleSupportAgent {
+			if dev.TerminalProfile != database.TerminalProfileClientOnDemand || dev.ClientCompanyID == nil {
+				ErrorResponse(w, http.StatusForbidden, "SUPPORT_AGENT não pode iniciar sessão em terminal corporativo")
+				return
+			}
+			ok, err := h.store.HasActivePortfolioAssignment(r.Context(), tenantID, claims.UserID, *dev.ClientCompanyID)
+			if err != nil || !ok {
+				ErrorResponse(w, http.StatusForbidden, "Dispositivo fora da sua carteira")
+				return
+			}
+		} else if role == database.RoleInternalITSupport && dev.TerminalProfile != database.TerminalProfileCorporateManaged {
+			ErrorResponse(w, http.StatusForbidden, "INTERNAL_IT_SUPPORT só pode iniciar sessão em terminais CORPORATE_MANAGED")
+			return
+		}
 
 		var techUserID *uuid.UUID
 		var techName string
 		if claims != nil {
-			techUserID = &claims.UserID
+			uid := claims.UserID
+			techUserID = &uid
 			techName = claims.Name
 		}
 
 		session := &database.SessionLog{
-			ID:         uuid.New(),
-			TenantID:   tenantID,
-			SessionID:  req.SessionID,
-			AgentID:    req.AgentID,
-			TechUserID: techUserID,
-			TechName:   techName,
-			Status:     "ACTIVE",
-			StartedAt:  time.Now().UTC(),
+			ID:              uuid.New(),
+			TenantID:        tenantID,
+			SessionID:       req.SessionID,
+			AgentID:         dev.AgentID,
+			TerminalProfile: dev.TerminalProfile,
+			ClientCompanyID: dev.ClientCompanyID,
+			TechUserID:      techUserID,
+			TechName:        techName,
+			Status:          "ACTIVE",
+			StartedAt:       time.Now().UTC(),
 		}
 
 		if err := h.store.CreateSession(r.Context(), session); err != nil {
@@ -83,21 +151,17 @@ func (h *SessionHandler) HandleSessions(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 
-		// Registra evento de auditoria
-		lastEvt, _ := h.store.GetLastAuditEvent(r.Context(), tenantID)
 		techIDStr := ""
 		if techUserID != nil {
 			techIDStr = techUserID.String()
 		}
-		auditEvt, err := h.auditMgr.CreateAuditEvent(tenantID, lastEvt, "SESSION_STARTED", map[string]interface{}{
-			"session_id": req.SessionID,
-			"agent_id":   req.AgentID,
-			"tech_id":    techIDStr,
-			"tech_name":  techName,
-		}, time.Now().UTC())
-		if err == nil {
-			_ = h.store.AppendAuditEvent(r.Context(), auditEvt)
-		}
+		_, _ = h.auditMgr.RecordEvent(r.Context(), h.store, tenantID, audit.EventSessionStarted, map[string]interface{}{
+			"session_id":       session.SessionID,
+			"agent_id":         session.AgentID,
+			"terminal_profile": session.TerminalProfile,
+			"tech_id":          techIDStr,
+			"tech_name":        techName,
+		})
 
 		JSONResponse(w, http.StatusCreated, session)
 
@@ -106,7 +170,7 @@ func (h *SessionHandler) HandleSessions(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
-// HandleSessionOperations lida com /api/v1/sessions/:id/*
+// HandleSessionOperations lida com /api/v1/sessions/:id/*.
 func (h *SessionHandler) HandleSessionOperations(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetEffectiveTenantID(r)
 	if tenantID == uuid.Nil {
@@ -122,15 +186,23 @@ func (h *SessionHandler) HandleSessionOperations(w http.ResponseWriter, r *http.
 	}
 	sessionID := parts[0]
 
-	// /api/v1/sessions/:id/close
+	sess, err := h.store.GetSessionBySessionID(r.Context(), tenantID, sessionID)
+	if err != nil {
+		ErrorResponse(w, http.StatusNotFound, "Sessão não encontrada")
+		return
+	}
+	if !h.canAccessSession(r, tenantID, sess) {
+		ErrorResponse(w, http.StatusForbidden, "Sessão fora do seu escopo ou carteira")
+		return
+	}
+
 	if len(parts) >= 2 && parts[1] == "close" {
 		if r.Method != http.MethodPost {
 			ErrorResponse(w, http.StatusMethodNotAllowed, "Método não permitido")
 			return
 		}
-
 		var req struct {
-			Status          string `json:"status"` // CLOSED, TERMINATED_BY_USER
+			Status          string `json:"status"`
 			DurationSeconds int    `json:"duration_seconds"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -143,22 +215,16 @@ func (h *SessionHandler) HandleSessionOperations(w http.ResponseWriter, r *http.
 			return
 		}
 
-		// Registra auditoria
-		lastEvt, _ := h.store.GetLastAuditEvent(r.Context(), tenantID)
-		auditEvt, err := h.auditMgr.CreateAuditEvent(tenantID, lastEvt, "SESSION_ENDED", map[string]interface{}{
+		_, _ = h.auditMgr.RecordEvent(r.Context(), h.store, tenantID, audit.EventSessionEnded, map[string]interface{}{
 			"session_id":       sessionID,
 			"status":           req.Status,
 			"duration_seconds": req.DurationSeconds,
-		}, time.Now().UTC())
-		if err == nil {
-			_ = h.store.AppendAuditEvent(r.Context(), auditEvt)
-		}
+		})
 
 		JSONResponse(w, http.StatusOK, map[string]bool{"closed": true})
 		return
 	}
 
-	// /api/v1/sessions/:id/transfers
 	if len(parts) >= 2 && parts[1] == "transfers" {
 		switch r.Method {
 		case http.MethodGet:
@@ -201,19 +267,14 @@ func (h *SessionHandler) HandleSessionOperations(w http.ResponseWriter, r *http.
 				return
 			}
 
-			// Auditoria Forense do Arquivo
-			lastEvt, _ := h.store.GetLastAuditEvent(r.Context(), tenantID)
-			auditEvt, err := h.auditMgr.CreateAuditEvent(tenantID, lastEvt, "FILE_TRANSFER", map[string]interface{}{
+			_, _ = h.auditMgr.RecordEvent(r.Context(), h.store, tenantID, audit.EventFileTransfer, map[string]interface{}{
 				"session_id":  sessionID,
 				"filename":    req.Filename,
 				"file_size":   req.FileSize,
 				"sha256_hash": req.SHA256Hash,
 				"direction":   req.Direction,
 				"status":      req.Status,
-			}, time.Now().UTC())
-			if err == nil {
-				_ = h.store.AppendAuditEvent(r.Context(), auditEvt)
-			}
+			})
 
 			JSONResponse(w, http.StatusCreated, ft)
 

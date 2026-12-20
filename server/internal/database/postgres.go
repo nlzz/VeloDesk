@@ -331,8 +331,8 @@ func (p *PostgresStore) CreateDeviceGroup(ctx context.Context, group *DeviceGrou
 	group.CreatedAt = time.Now().UTC()
 
 	return p.WithTenantTx(ctx, group.TenantID, func(tx *sql.Tx) error {
-		query := `INSERT INTO device_groups (id, tenant_id, name, parent_id, created_at) VALUES ($1, $2, $3, $4, $5)`
-		_, err := tx.ExecContext(ctx, query, group.ID, group.TenantID, group.Name, group.ParentID, group.CreatedAt)
+		query := `INSERT INTO device_groups (id, tenant_id, name, parent_id, terminal_profile, client_company_id, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`
+		_, err := tx.ExecContext(ctx, query, group.ID, group.TenantID, group.Name, group.ParentID, group.TerminalProfile, group.ClientCompanyID, group.CreatedAt)
 		return err
 	})
 }
@@ -340,7 +340,7 @@ func (p *PostgresStore) CreateDeviceGroup(ctx context.Context, group *DeviceGrou
 func (p *PostgresStore) ListDeviceGroups(ctx context.Context, tenantID uuid.UUID) ([]DeviceGroup, error) {
 	var groups []DeviceGroup
 	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		query := `SELECT id, tenant_id, name, parent_id, created_at FROM device_groups ORDER BY name ASC`
+		query := `SELECT id, tenant_id, name, parent_id, COALESCE(terminal_profile, ''), client_company_id, created_at FROM device_groups ORDER BY name ASC`
 		rows, err := tx.QueryContext(ctx, query)
 		if err != nil {
 			return err
@@ -349,7 +349,7 @@ func (p *PostgresStore) ListDeviceGroups(ctx context.Context, tenantID uuid.UUID
 
 		for rows.Next() {
 			var g DeviceGroup
-			if err := rows.Scan(&g.ID, &g.TenantID, &g.Name, &g.ParentID, &g.CreatedAt); err != nil {
+			if err := rows.Scan(&g.ID, &g.TenantID, &g.Name, &g.ParentID, &g.TerminalProfile, &g.ClientCompanyID, &g.CreatedAt); err != nil {
 				return err
 			}
 			groups = append(groups, g)
@@ -366,8 +366,8 @@ func (p *PostgresStore) CreateTag(ctx context.Context, tag *Tag) error {
 	tag.CreatedAt = time.Now().UTC()
 
 	return p.WithTenantTx(ctx, tag.TenantID, func(tx *sql.Tx) error {
-		query := `INSERT INTO tags (id, tenant_id, name, color_hex, created_at) VALUES ($1, $2, $3, $4, $5)`
-		_, err := tx.ExecContext(ctx, query, tag.ID, tag.TenantID, tag.Name, tag.ColorHex, tag.CreatedAt)
+		query := `INSERT INTO tags (id, tenant_id, name, color_hex, terminal_profile, client_company_id, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`
+		_, err := tx.ExecContext(ctx, query, tag.ID, tag.TenantID, tag.Name, tag.ColorHex, tag.TerminalProfile, tag.ClientCompanyID, tag.CreatedAt)
 		return err
 	})
 }
@@ -375,7 +375,7 @@ func (p *PostgresStore) CreateTag(ctx context.Context, tag *Tag) error {
 func (p *PostgresStore) ListTags(ctx context.Context, tenantID uuid.UUID) ([]Tag, error) {
 	var tags []Tag
 	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		query := `SELECT id, tenant_id, name, color_hex, created_at FROM tags ORDER BY name ASC`
+		query := `SELECT id, tenant_id, name, color_hex, COALESCE(terminal_profile, ''), client_company_id, created_at FROM tags ORDER BY name ASC`
 		rows, err := tx.QueryContext(ctx, query)
 		if err != nil {
 			return err
@@ -384,7 +384,7 @@ func (p *PostgresStore) ListTags(ctx context.Context, tenantID uuid.UUID) ([]Tag
 
 		for rows.Next() {
 			var t Tag
-			if err := rows.Scan(&t.ID, &t.TenantID, &t.Name, &t.ColorHex, &t.CreatedAt); err != nil {
+			if err := rows.Scan(&t.ID, &t.TenantID, &t.Name, &t.ColorHex, &t.TerminalProfile, &t.ClientCompanyID, &t.CreatedAt); err != nil {
 				return err
 			}
 			tags = append(tags, t)
@@ -396,6 +396,23 @@ func (p *PostgresStore) ListTags(ctx context.Context, tenantID uuid.UUID) ([]Tag
 
 // Devices
 func (p *PostgresStore) UpsertDevice(ctx context.Context, device *Device) error {
+	if device.TerminalProfile == "" {
+		if device.ClientCompanyID != nil && *device.ClientCompanyID != uuid.Nil {
+			device.TerminalProfile = TerminalProfileClientOnDemand
+		} else {
+			device.TerminalProfile = TerminalProfileCorporateManaged
+		}
+	}
+	if !IsValidTerminalProfile(device.TerminalProfile) {
+		return ErrInvalidScope
+	}
+	if device.TerminalProfile == TerminalProfileClientOnDemand && (device.ClientCompanyID == nil || *device.ClientCompanyID == uuid.Nil) {
+		return ErrInvalidScope
+	}
+	if device.TerminalProfile == TerminalProfileCorporateManaged && device.ClientCompanyID != nil && *device.ClientCompanyID != uuid.Nil {
+		return ErrInvalidScope
+	}
+
 	if device.ID == uuid.Nil {
 		device.ID = uuid.New()
 	}
@@ -406,28 +423,71 @@ func (p *PostgresStore) UpsertDevice(ctx context.Context, device *Device) error 
 
 	return p.WithTenantTx(ctx, device.TenantID, func(tx *sql.Tx) error {
 		query := `
-			INSERT INTO devices (id, tenant_id, group_id, agent_id, hostname, os_info, status, last_seen, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			ON CONFLICT (agent_id) DO UPDATE SET
+			INSERT INTO devices (
+				id, tenant_id, group_id, agent_id, hostname, os_info, status,
+				terminal_profile, client_company_id, assigned_employee_user_id,
+				last_seen, created_at, updated_at
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			ON CONFLICT (tenant_id, agent_id) DO UPDATE SET
 				hostname = EXCLUDED.hostname,
 				os_info = EXCLUDED.os_info,
 				status = EXCLUDED.status,
+				terminal_profile = EXCLUDED.terminal_profile,
+				client_company_id = EXCLUDED.client_company_id,
+				assigned_employee_user_id = EXCLUDED.assigned_employee_user_id,
 				last_seen = EXCLUDED.last_seen,
 				updated_at = EXCLUDED.updated_at
 		`
 		_, err := tx.ExecContext(ctx, query,
-			device.ID, device.TenantID, device.GroupID, device.AgentID, device.Hostname, device.OSInfo, device.Status, device.LastSeen, device.CreatedAt, device.UpdatedAt,
+			device.ID, device.TenantID, device.GroupID, device.AgentID, device.Hostname, device.OSInfo, device.Status,
+			device.TerminalProfile, device.ClientCompanyID, device.AssignedEmployeeUserID,
+			device.LastSeen, device.CreatedAt, device.UpdatedAt,
 		)
 		return err
 	})
 }
 
+func (p *PostgresStore) GetDeviceByID(ctx context.Context, tenantID, deviceID uuid.UUID) (*Device, error) {
+	var d Device
+	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		query := `
+			SELECT id, tenant_id, group_id, agent_id, hostname, os_info, status,
+			       terminal_profile, client_company_id, assigned_employee_user_id,
+			       last_seen, created_at, updated_at
+			FROM devices WHERE id = $1
+		`
+		row := tx.QueryRowContext(ctx, query, deviceID)
+		return row.Scan(
+			&d.ID, &d.TenantID, &d.GroupID, &d.AgentID, &d.Hostname, &d.OSInfo, &d.Status,
+			&d.TerminalProfile, &d.ClientCompanyID, &d.AssignedEmployeeUserID,
+			&d.LastSeen, &d.CreatedAt, &d.UpdatedAt,
+		)
+	})
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &d, nil
+}
+
 func (p *PostgresStore) GetDeviceByAgentID(ctx context.Context, tenantID uuid.UUID, agentID string) (*Device, error) {
 	var d Device
 	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		query := `SELECT id, tenant_id, group_id, agent_id, hostname, os_info, status, last_seen, created_at, updated_at FROM devices WHERE agent_id = $1`
+		query := `
+			SELECT id, tenant_id, group_id, agent_id, hostname, os_info, status,
+			       terminal_profile, client_company_id, assigned_employee_user_id,
+			       last_seen, created_at, updated_at
+			FROM devices WHERE agent_id = $1
+		`
 		row := tx.QueryRowContext(ctx, query, agentID)
-		return row.Scan(&d.ID, &d.TenantID, &d.GroupID, &d.AgentID, &d.Hostname, &d.OSInfo, &d.Status, &d.LastSeen, &d.CreatedAt, &d.UpdatedAt)
+		return row.Scan(
+			&d.ID, &d.TenantID, &d.GroupID, &d.AgentID, &d.Hostname, &d.OSInfo, &d.Status,
+			&d.TerminalProfile, &d.ClientCompanyID, &d.AssignedEmployeeUserID,
+			&d.LastSeen, &d.CreatedAt, &d.UpdatedAt,
+		)
 	})
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -441,7 +501,12 @@ func (p *PostgresStore) GetDeviceByAgentID(ctx context.Context, tenantID uuid.UU
 func (p *PostgresStore) ListDevices(ctx context.Context, tenantID uuid.UUID) ([]Device, error) {
 	var devices []Device
 	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		query := `SELECT id, tenant_id, group_id, agent_id, hostname, os_info, status, last_seen, created_at, updated_at FROM devices ORDER BY last_seen DESC`
+		query := `
+			SELECT id, tenant_id, group_id, agent_id, hostname, os_info, status,
+			       terminal_profile, client_company_id, assigned_employee_user_id,
+			       last_seen, created_at, updated_at
+			FROM devices ORDER BY last_seen DESC
+		`
 		rows, err := tx.QueryContext(ctx, query)
 		if err != nil {
 			return err
@@ -450,7 +515,11 @@ func (p *PostgresStore) ListDevices(ctx context.Context, tenantID uuid.UUID) ([]
 
 		for rows.Next() {
 			var d Device
-			if err := rows.Scan(&d.ID, &d.TenantID, &d.GroupID, &d.AgentID, &d.Hostname, &d.OSInfo, &d.Status, &d.LastSeen, &d.CreatedAt, &d.UpdatedAt); err != nil {
+			if err := rows.Scan(
+				&d.ID, &d.TenantID, &d.GroupID, &d.AgentID, &d.Hostname, &d.OSInfo, &d.Status,
+				&d.TerminalProfile, &d.ClientCompanyID, &d.AssignedEmployeeUserID,
+				&d.LastSeen, &d.CreatedAt, &d.UpdatedAt,
+			); err != nil {
 				return err
 			}
 			devices = append(devices, d)
@@ -462,8 +531,8 @@ func (p *PostgresStore) ListDevices(ctx context.Context, tenantID uuid.UUID) ([]
 
 func (p *PostgresStore) AssignDeviceTag(ctx context.Context, tenantID, deviceID, tagID uuid.UUID) error {
 	return p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		query := `INSERT INTO device_tags (device_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`
-		_, err := tx.ExecContext(ctx, query, deviceID, tagID)
+		query := `INSERT INTO device_tags (tenant_id, device_id, tag_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`
+		_, err := tx.ExecContext(ctx, query, tenantID, deviceID, tagID)
 		return err
 	})
 }
@@ -477,13 +546,18 @@ func (p *PostgresStore) CreateTicket(ctx context.Context, ticket *Ticket) error 
 	ticket.CreatedAt = now
 	ticket.UpdatedAt = now
 
+	if ticket.TerminalProfile == "" {
+		ticket.TerminalProfile = TerminalProfileClientOnDemand
+	}
+
 	return p.WithTenantTx(ctx, ticket.TenantID, func(tx *sql.Tx) error {
 		query := `
-			INSERT INTO tickets (id, tenant_id, device_id, requester_name, subject, status, screenshot_data, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			INSERT INTO tickets (id, tenant_id, device_id, agent_id, terminal_profile, client_company_id, requester_name, subject, status, screenshot_data, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		`
 		_, err := tx.ExecContext(ctx, query,
-			ticket.ID, ticket.TenantID, ticket.DeviceID, ticket.RequesterName, ticket.Subject, ticket.Status, ticket.ScreenshotData, ticket.CreatedAt, ticket.UpdatedAt,
+			ticket.ID, ticket.TenantID, ticket.DeviceID, ticket.AgentID, ticket.TerminalProfile, ticket.ClientCompanyID,
+			ticket.RequesterName, ticket.Subject, ticket.Status, ticket.ScreenshotData, ticket.CreatedAt, ticket.UpdatedAt,
 		)
 		return err
 	})
@@ -492,9 +566,9 @@ func (p *PostgresStore) CreateTicket(ctx context.Context, ticket *Ticket) error 
 func (p *PostgresStore) GetTicketByID(ctx context.Context, tenantID, ticketID uuid.UUID) (*Ticket, error) {
 	var t Ticket
 	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		query := `SELECT id, tenant_id, device_id, requester_name, subject, status, screenshot_data, created_at, updated_at FROM tickets WHERE id = $1`
+		query := `SELECT id, tenant_id, device_id, COALESCE(agent_id, ''), terminal_profile, client_company_id, requester_name, subject, status, screenshot_data, created_at, updated_at FROM tickets WHERE id = $1`
 		row := tx.QueryRowContext(ctx, query, ticketID)
-		return row.Scan(&t.ID, &t.TenantID, &t.DeviceID, &t.RequesterName, &t.Subject, &t.Status, &t.ScreenshotData, &t.CreatedAt, &t.UpdatedAt)
+		return row.Scan(&t.ID, &t.TenantID, &t.DeviceID, &t.AgentID, &t.TerminalProfile, &t.ClientCompanyID, &t.RequesterName, &t.Subject, &t.Status, &t.ScreenshotData, &t.CreatedAt, &t.UpdatedAt)
 	})
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -523,7 +597,7 @@ func (p *PostgresStore) UpdateTicketStatus(ctx context.Context, tenantID, ticket
 func (p *PostgresStore) ListTickets(ctx context.Context, tenantID uuid.UUID) ([]Ticket, error) {
 	var tickets []Ticket
 	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		query := `SELECT id, tenant_id, device_id, requester_name, subject, status, screenshot_data, created_at, updated_at FROM tickets ORDER BY created_at DESC`
+		query := `SELECT id, tenant_id, device_id, COALESCE(agent_id, ''), terminal_profile, client_company_id, requester_name, subject, status, screenshot_data, created_at, updated_at FROM tickets ORDER BY created_at DESC`
 		rows, err := tx.QueryContext(ctx, query)
 		if err != nil {
 			return err
@@ -532,7 +606,7 @@ func (p *PostgresStore) ListTickets(ctx context.Context, tenantID uuid.UUID) ([]
 
 		for rows.Next() {
 			var t Ticket
-			if err := rows.Scan(&t.ID, &t.TenantID, &t.DeviceID, &t.RequesterName, &t.Subject, &t.Status, &t.ScreenshotData, &t.CreatedAt, &t.UpdatedAt); err != nil {
+			if err := rows.Scan(&t.ID, &t.TenantID, &t.DeviceID, &t.AgentID, &t.TerminalProfile, &t.ClientCompanyID, &t.RequesterName, &t.Subject, &t.Status, &t.ScreenshotData, &t.CreatedAt, &t.UpdatedAt); err != nil {
 				return err
 			}
 			tickets = append(tickets, t)
@@ -586,11 +660,30 @@ func (p *PostgresStore) CreateSession(ctx context.Context, session *SessionLog) 
 		session.StartedAt = time.Now().UTC()
 	}
 
+	if session.TerminalProfile == "" {
+		session.TerminalProfile = TerminalProfileClientOnDemand
+	}
+
 	return p.WithTenantTx(ctx, session.TenantID, func(tx *sql.Tx) error {
-		query := `INSERT INTO sessions (id, tenant_id, session_id, agent_id, tech_user_id, status, started_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`
-		_, err := tx.ExecContext(ctx, query, session.ID, session.TenantID, session.SessionID, session.AgentID, session.TechUserID, session.Status, session.StartedAt)
+		query := `INSERT INTO sessions (id, tenant_id, session_id, agent_id, terminal_profile, client_company_id, tech_user_id, tech_name, status, started_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`
+		_, err := tx.ExecContext(ctx, query, session.ID, session.TenantID, session.SessionID, session.AgentID, session.TerminalProfile, session.ClientCompanyID, session.TechUserID, session.TechName, session.Status, session.StartedAt)
 		return err
 	})
+}
+
+func (p *PostgresStore) GetSessionBySessionID(ctx context.Context, tenantID uuid.UUID, sessionID string) (*SessionLog, error) {
+	var s SessionLog
+	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		query := `SELECT id, tenant_id, session_id, agent_id, terminal_profile, client_company_id, tech_user_id, COALESCE(tech_name, ''), status, started_at, ended_at, duration_seconds FROM sessions WHERE session_id = $1 LIMIT 1`
+		return tx.QueryRowContext(ctx, query, sessionID).Scan(&s.ID, &s.TenantID, &s.SessionID, &s.AgentID, &s.TerminalProfile, &s.ClientCompanyID, &s.TechUserID, &s.TechName, &s.Status, &s.StartedAt, &s.EndedAt, &s.DurationSeconds)
+	})
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &s, nil
 }
 
 func (p *PostgresStore) CloseSession(ctx context.Context, tenantID uuid.UUID, sessionID string, status string, durationSeconds int) error {
@@ -611,7 +704,7 @@ func (p *PostgresStore) CloseSession(ctx context.Context, tenantID uuid.UUID, se
 func (p *PostgresStore) ListSessions(ctx context.Context, tenantID uuid.UUID) ([]SessionLog, error) {
 	var sessions []SessionLog
 	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		query := `SELECT id, tenant_id, session_id, agent_id, tech_user_id, status, started_at, ended_at, duration_seconds FROM sessions ORDER BY started_at DESC`
+		query := `SELECT id, tenant_id, session_id, agent_id, terminal_profile, client_company_id, tech_user_id, COALESCE(tech_name, ''), status, started_at, ended_at, duration_seconds FROM sessions ORDER BY started_at DESC`
 		rows, err := tx.QueryContext(ctx, query)
 		if err != nil {
 			return err
@@ -620,7 +713,7 @@ func (p *PostgresStore) ListSessions(ctx context.Context, tenantID uuid.UUID) ([
 
 		for rows.Next() {
 			var s SessionLog
-			if err := rows.Scan(&s.ID, &s.TenantID, &s.SessionID, &s.AgentID, &s.TechUserID, &s.Status, &s.StartedAt, &s.EndedAt, &s.DurationSeconds); err != nil {
+			if err := rows.Scan(&s.ID, &s.TenantID, &s.SessionID, &s.AgentID, &s.TerminalProfile, &s.ClientCompanyID, &s.TechUserID, &s.TechName, &s.Status, &s.StartedAt, &s.EndedAt, &s.DurationSeconds); err != nil {
 				return err
 			}
 			sessions = append(sessions, s)
