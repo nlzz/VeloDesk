@@ -8,10 +8,12 @@ Este diretório contém os manifestos e arquivos de configuração para provisio
 
 | Porta | Protocolo | Serviço | Descrição |
 | :--- | :--- | :--- | :--- |
+| `5432` | TCP | PostgreSQL 16 | Persistência multi-tenant com Row-Level Security (RLS) |
+| `123` | UDP | Chrony (NTP) | Sincronização temporal Stratum 1 (`pool.ntp.br`) para auditoria |
 | `3478` | UDP & TCP | Coturn (STUN/TURN) | Descoberta de IP público e relay P2P |
 | `443` | TCP | Coturn (TURN TLS) | Conexões de relay seguras através de firewalls restritivos |
 | `49152-65535` | UDP | Coturn Dynamic Relay | Faixa de portas dinâmicas para encaminhamento RTP |
-| `8080` | TCP (HTTP/WS) | Signaling Server | Negociação de SDP, ICE Candidates e PWA de controle |
+| `8080` | TCP (HTTP/WS) | Signaling & Hub (`velodesk-server`) | API REST, sinalização SDP/ICE, Hub WS e interface Web |
 
 ---
 
