@@ -2,6 +2,7 @@ import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Monitor, LifeBuoy, ShieldCheck, Zap, LogOut, Shield } from 'lucide-react';
 import { TenantInfo, UserInfo } from '../../services/api';
+import { canViewAudit, isPlatformProviderRole } from '../../utils/roles';
 
 export type DashboardTab = 'devices' | 'helpdesk' | 'audit' | 'direct';
 
@@ -23,10 +24,8 @@ export const TenantNavbar: React.FC<TenantNavbarProps> = ({
   pendingTicketsCount,
 }) => {
   const navigate = useNavigate();
-  const isSuperAdmin =
-    user?.role === 'SUPERADMIN' ||
-    user?.role === 'SUPER_ADMIN' ||
-    user?.role === 'LEGACY_SUPER_ADMIN';
+  const isSuperAdmin = isPlatformProviderRole(user?.role);
+  const showAuditTab = canViewAudit(user?.role);
   return (
     <header className="bg-slate-900 border-b border-slate-800 sticky top-0 z-30 shadow-md">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
@@ -86,18 +85,20 @@ export const TenantNavbar: React.FC<TenantNavbarProps> = ({
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => onTabChange('audit')}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'audit'
-                ? 'bg-blue-600 text-white shadow'
-                : 'text-slate-300 hover:text-white hover:bg-slate-700/60'
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Auditoria Forense</span>
-          </button>
+          {showAuditTab && (
+            <button
+              type="button"
+              onClick={() => onTabChange('audit')}
+              className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'audit'
+                  ? 'bg-blue-600 text-white shadow'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-700/60'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Auditoria Forense</span>
+            </button>
+          )}
 
           <button
             type="button"

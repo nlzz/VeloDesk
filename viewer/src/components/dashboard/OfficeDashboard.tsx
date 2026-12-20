@@ -21,6 +21,7 @@ import {
   DeviceTag,
   HelpdeskTicket,
 } from '../../services/api';
+import { canViewAudit } from '../../utils/roles';
 
 async function calculateSha256(str: string): Promise<string> {
   if (!str) return '';
@@ -420,8 +421,8 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
           />
         )}
 
-        {/* Aba de Auditoria Criptográfica */}
-        {activeTab === 'audit' && <AuditView />}
+        {/* Aba de Auditoria Criptográfica (oculta para atendimento e suporte interno) */}
+        {activeTab === 'audit' && canViewAudit(user?.role) && <AuditView />}
 
         {/* Aba de Conexão Direta Standalone */}
         {activeTab === 'direct' && (

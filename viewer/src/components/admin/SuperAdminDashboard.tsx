@@ -16,6 +16,7 @@ import {
   Palette,
 } from 'lucide-react';
 import { api, TenantInfo, UserInfo } from '../../services/api';
+import { isPlatformProviderRole, normalizeRole } from '../../utils/roles';
 
 const PRESET_COLORS = ['#2563EB', '#10B981', '#8B5CF6', '#F59E0B', '#EF4444', '#06B6D4'];
 
@@ -51,7 +52,7 @@ export const SuperAdminDashboard: React.FC = () => {
     name: '',
     email: '',
     password: '',
-    role: 'TECHNICIAN',
+    role: 'SUPPORT_AGENT',
   });
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -181,7 +182,7 @@ export const SuperAdminDashboard: React.FC = () => {
         name: '',
         email: '',
         password: '',
-        role: 'TECHNICIAN',
+        role: 'SUPPORT_AGENT',
       });
       await loadData();
     } catch (err: any) {
@@ -512,8 +513,11 @@ export const SuperAdminDashboard: React.FC = () => {
                     </tr>
                   ) : (
                     filteredUsers.map((u) => {
-                      const isSuper = u.role === 'SUPERADMIN' || u.role === 'SUPER_ADMIN';
-                      const isAdmin = u.role === 'ADMIN';
+                      const normRole = normalizeRole(u.role);
+                      const isSuper = isPlatformProviderRole(u.role);
+                      const isAdmin = normRole === 'COMPANY_ADMIN';
+                      const isAuditor = normRole === 'CORPORATE_AUDITOR';
+                      const isInternalIT = normRole === 'INTERNAL_IT_SUPPORT';
                       const tenantName = u.tenant_id ? tenantMap.get(u.tenant_id) || 'Escritório' : 'Global / Master';
 
                       return (
@@ -527,17 +531,27 @@ export const SuperAdminDashboard: React.FC = () => {
                           <td className="px-6 py-4">
                             {isSuper && (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/10 text-amber-300 border border-amber-500/30">
-                                SUPERADMIN
+                                PLATFORM_PROVIDER
                               </span>
                             )}
                             {isAdmin && (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/10 text-blue-300 border border-blue-500/30">
-                                ADMIN
+                                COMPANY_ADMIN
                               </span>
                             )}
-                            {!isSuper && !isAdmin && (
+                            {isAuditor && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/10 text-purple-300 border border-purple-500/30">
+                                CORPORATE_AUDITOR
+                              </span>
+                            )}
+                            {isInternalIT && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
+                                INTERNAL_IT_SUPPORT
+                              </span>
+                            )}
+                            {!isSuper && !isAdmin && !isAuditor && !isInternalIT && (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
-                                TECHNICIAN
+                                SUPPORT_AGENT
                               </span>
                             )}
                           </td>
@@ -1014,9 +1028,11 @@ export const SuperAdminDashboard: React.FC = () => {
                   onChange={(e) => setUserForm({ ...userForm, role: e.target.value })}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
                 >
-                  <option value="TECHNICIAN">TECHNICIAN (Acesso e Controle Remoto de Computadores)</option>
-                  <option value="ADMIN">ADMIN (Administrador do Escritório e Usuários Locais)</option>
-                  <option value="SUPERADMIN">SUPERADMIN (Administrador Master Global)</option>
+                  <option value="SUPPORT_AGENT">SUPPORT_AGENT (Atendimento a Clientes da Carteira)</option>
+                  <option value="INTERNAL_IT_SUPPORT">INTERNAL_IT_SUPPORT (Suporte TI Interno Corporativo)</option>
+                  <option value="CORPORATE_AUDITOR">CORPORATE_AUDITOR (Auditoria Somente Leitura)</option>
+                  <option value="COMPANY_ADMIN">COMPANY_ADMIN (Gerência da Empresa Contratante)</option>
+                  <option value="PLATFORM_PROVIDER">PLATFORM_PROVIDER (Provedor Master Global)</option>
                 </select>
               </div>
 

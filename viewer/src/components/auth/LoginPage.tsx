@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Lock, Mail, ShieldAlert, Zap, Eye, EyeOff, Building2, ArrowRight } from 'lucide-react';
 import { api, UserInfo, TenantInfo } from '../../services/api';
+import { isPlatformProviderRole } from '../../utils/roles';
 
 interface LoginPageProps {
   onLoginSuccess?: (user: UserInfo, tenant: TenantInfo | null) => void;
@@ -31,7 +32,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       }
 
       // Redirecionamento baseado no papel
-      if (res.user.role === 'SUPERADMIN' || res.user.role === 'SUPER_ADMIN') {
+      if (isPlatformProviderRole(res.user.role)) {
         navigate('/admin', { replace: true });
       } else {
         navigate('/dashboard', { replace: true });

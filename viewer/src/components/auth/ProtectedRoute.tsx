@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { api, UserInfo, TenantInfo } from '../../services/api';
+import { isPlatformProviderRole, normalizeRole } from '../../utils/roles';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -59,11 +60,12 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
-  // Validação de Role específico (ex: SUPERADMIN)
+  // Validação de Role específico (ex: SUPERADMIN / PLATFORM_PROVIDER)
   if (requiredRole && currentUser) {
-    const isSuper =
-      currentUser.role === 'SUPERADMIN' || currentUser.role === 'SUPER_ADMIN';
-    const hasRequiredRole = currentUser.role === requiredRole || (requiredRole === 'SUPERADMIN' && isSuper);
+    const isProviderReq = isPlatformProviderRole(requiredRole);
+    const hasRequiredRole =
+      normalizeRole(currentUser.role) === normalizeRole(requiredRole) ||
+      (isProviderReq && isPlatformProviderRole(currentUser.role));
 
     if (!hasRequiredRole) {
       // Se não tem permissão para a tela requerida, redireciona para o dashboard

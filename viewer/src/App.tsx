@@ -5,6 +5,7 @@ import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { SuperAdminDashboard } from './components/admin/SuperAdminDashboard';
 import { OfficeDashboard } from './components/dashboard/OfficeDashboard';
 import { api } from './services/api';
+import { isPlatformProviderRole } from './utils/roles';
 
 /**
  * Guarda e Roteador Raiz:
@@ -28,7 +29,7 @@ const RootRedirect: React.FC = () => {
     api
       .getMe()
       .then((res) => {
-        if (res.user.role === 'SUPERADMIN' || res.user.role === 'SUPER_ADMIN') {
+        if (isPlatformProviderRole(res.user.role)) {
           setDestination('/admin');
         } else {
           setDestination('/dashboard');
