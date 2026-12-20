@@ -3,7 +3,6 @@ package api
 import (
 	"log"
 	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -139,24 +138,11 @@ func SetupRouter(
 
 		go hub.PumpSubscriber(conn, subscriber)
 
-		// Loop de leitura de mensagens do cliente (ex: chat em tempo real)
+		// Loop de leitura mantém a conexão viva até o cliente desconectar
 		for {
-			_, msgRaw, err := conn.ReadMessage()
-			if err != nil {
+			if _, _, err := conn.ReadMessage(); err != nil {
 				break
 			}
-
-			// Se o cliente enviar uma mensagem de chat ou ping
-			var incoming struct {
-				Type     string `json:"type"`
-				TicketID string `json:"ticket_id,omitempty"`
-				Message  string `json:"message,omitempty"`
-				Sender   string `json:"sender,omitempty"`
-			}
-			if err := strings.TrimSpace(string(msgRaw)); len(err) > 0 {
-				_ = strings.Clone(err)
-			}
-			_ = incoming
 		}
 	})
 }

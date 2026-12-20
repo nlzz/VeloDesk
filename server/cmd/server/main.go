@@ -48,7 +48,7 @@ func main() {
 	}
 
 	// 1.1. Seed Automático do Super-Admin Inicial
-	seedSuperAdmin(store)
+	seedSuperAdmin(store, cfg)
 
 	// 2. Componentes de Auditoria Criptográfica e Hubs
 	auditMgr := audit.NewManager([]byte(cfg.AuditMasterKey))
@@ -136,7 +136,7 @@ func main() {
 	fmt.Println("[Server] Servidor finalizado com sucesso.")
 }
 
-func seedSuperAdmin(store database.Store) {
+func seedSuperAdmin(store database.Store, cfg *config.Config) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -147,10 +147,7 @@ func seedSuperAdmin(store database.Store) {
 	}
 
 	if count == 0 {
-		initialPassword := os.Getenv("ADMIN_INITIAL_PASSWORD")
-		if initialPassword == "" {
-			initialPassword = "VeloDeskAdmin2026!"
-		}
+		initialPassword := cfg.AdminInitialPassword
 
 		passHash, err := auth.HashPassword(initialPassword, auth.DefaultArgon2Params)
 		if err != nil {
