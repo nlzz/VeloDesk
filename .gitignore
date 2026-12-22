@@ -20,6 +20,7 @@ node_modules/
 .env.dev
 infra/.env
 infra/.env.dev
+.staycloud/
 
 # Temporary files & logs
 *.log
