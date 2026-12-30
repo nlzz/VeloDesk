@@ -52,7 +52,7 @@ func (p *PostgresStore) Migrate(ctx context.Context, schemaSQL string) error {
 	return nil
 }
 
-// WithTenantTx executa uma função atômica com `SET LOCAL app.current_tenant_id = ?`.
+// WithTenantTx executa uma função atômica restrita pelo RLS às linhas do tenant informado.
 func (p *PostgresStore) WithTenantTx(ctx context.Context, tenantID uuid.UUID, fn func(tx *sql.Tx) error) error {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -62,11 +62,10 @@ func (p *PostgresStore) WithTenantTx(ctx context.Context, tenantID uuid.UUID, fn
 		_ = tx.Rollback()
 	}()
 
-	if tenantID != uuid.Nil {
-		_, err = tx.ExecContext(ctx, "SET LOCAL app.current_tenant_id = $1", tenantID.String())
-		if err != nil {
-			return fmt.Errorf("falha ao injetar tenant_id no RLS: %w", err)
-		}
+	// O papel velodesk_app é o que faz o RLS valer: superusuário e BYPASSRLS o ignoram.
+	_, err = tx.ExecContext(ctx, "SELECT set_config('role', 'velodesk_app', true), set_config('app.current_tenant_id', $1, true)", tenantID.String())
+	if err != nil {
+		return fmt.Errorf("falha ao injetar tenant_id no RLS: %w", err)
 	}
 
 	if err := fn(tx); err != nil {

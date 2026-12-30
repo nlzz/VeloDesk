@@ -1,5 +1,7 @@
 # Arquitetura e Especificação de Produto & Técnica — VeloDesk
 
+> **Leia antes:** [Decisões de arquitetura](./DECISOES.md) prevalecem sobre este documento.
+
 > **Tipo de Documento:** Especificação Principal de Produto e Arquitetura Técnica (Baseline Factual + Evolução Planejada)  
 > **Escopo:** Plataforma SaaS Multi-Tenant de Acesso Remoto, Suporte Sob Demanda, Gestão de Terminais Corporativos e Auditoria/Monitoramento LGPD  
 > **Diretrizes de Referência:** `macro.md`, `.agents/rules/velodesk-standards.md` e `.agents/skills/remote-access-dev/references/compliance_and_security.md`  

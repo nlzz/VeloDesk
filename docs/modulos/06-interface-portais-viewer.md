@@ -1,5 +1,7 @@
 # Módulo 6 — Experiência Web/Tauri, Portais Segregados por Papel e Viewer Remoto
 
+> **Leia antes:** [Decisões de arquitetura](../DECISOES.md) prevalecem sobre este documento.
+
 > **Documento Principal:** [Arquitetura VeloDesk (`ARQUITETURA_VELODESK.md`)](../ARQUITETURA_VELODESK.md)  
 > **Etapa do Roadmap:** Etapa 5 — Portais Segregados e UX no Viewer Web/Tauri  
 > **Tag Git Alvo:** `v2.5.0-phase5`  

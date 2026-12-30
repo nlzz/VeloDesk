@@ -1,5 +1,7 @@
 # Módulo 5 — Auditoria Forense e Monitoramento Corporativo ("Somente Empresa para Funcionários")
 
+> **Leia antes:** [Decisões de arquitetura](../DECISOES.md) prevalecem sobre este documento.
+
 > **Documento Principal:** [Arquitetura VeloDesk (`ARQUITETURA_VELODESK.md`)](../ARQUITETURA_VELODESK.md)  
 > **Etapa do Roadmap:** Etapa 4 — Auditoria Forense & Monitoramento Corporativo LGPD  
 > **Tag Git Alvo:** `v2.4.0-phase4`  

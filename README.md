@@ -17,7 +17,7 @@ VeloDesk/
 │   └── web/            # Bundle estático sincronizado a partir de viewer/dist (servido pelo binário Go)
 ├── viewer/             # Client Viewer & Dashboard (React/Vite v2.0.0 + Tauri v2.0.0)
 │   └── src-tauri/      # Empacotamento desktop nativo (Tauri v2)
-├── infra/              # Deploy canônico VPS (Docker Compose: Postgres, Chrony, Coturn, Signaling)
+├── infra/              # Deploy canônico VPS (Docker Compose: Postgres, Coturn, Signaling)
 │
 ├── server.js           # Proxy reverso Node (StayCloud PaaS): serve dist/ em :8080 e sobe Go em :8081
 ├── bin/                # Binário Go Linux pré-compilado (velodesk-server-linux) para StayCloud PaaS
@@ -25,7 +25,7 @@ VeloDesk/
 ├── scripts/
 │   └── copy-dist.js    # Fonte única de distribuição: copia viewer/dist -> dist/ e server/web/
 ├── Dockerfile          # Entrypoint Docker da raiz (build context ".", espelha server/Dockerfile)
-├── docker-compose.yml  # Compose de conveniência da raiz (espelha infra/docker-compose.yml)
+├── docker-compose.yml  # Compose de conveniência da raiz (inclui infra/docker-compose.yml)
 └── macro.md            # Documento mestre de arquitetura e roteiro de fases
 ```
 
@@ -36,7 +36,7 @@ VeloDesk/
 | `velodesk-agent` | `1.0.0` | Rust (Windows WGC/DXGI, MFT H.264, WebRTC, Windows Service) |
 | `velodesk-server` | `2.0.0` | Go `1.26+` (HTTP/WS, PostgreSQL RLS, JWT, Argon2id, Audit HMAC) |
 | `velodesk-viewer` | `2.0.0` | React 18, TypeScript, Vite 6, Tailwind, Tauri v2 (`2.0.0`) |
-| `infra` | `v2.0` | Docker Compose (PostgreSQL 16, Chrony NTP, Coturn STUN/TURN) |
+| `infra` | `v2.0` | Docker Compose (PostgreSQL 16, Coturn STUN/TURN) |
 
 ---
 
@@ -45,9 +45,9 @@ VeloDesk/
 O VeloDesk suporta dois modos de execução sincronizados pelo mesmo código-fonte:
 
 ### Modo A — VPS / Docker (Canônico)
-* Arquivo: [infra/docker-compose.yml](infra/docker-compose.yml) (ou [docker-compose.yml](docker-compose.yml) na raiz com build context `.`).
+* Arquivo: [infra/docker-compose.yml](infra/docker-compose.yml) (ou [docker-compose.yml](docker-compose.yml) na raiz, que o inclui).
 * O binário Go (`velodesk-server`) escuta diretamente em `:8080`, serve `server/web/`, `/api/*`, `/ws` e `/ws/hub`.
-* Serviços auxiliares: `postgres` (`5432`), `chrony` (`123/udp`), `coturn` (`3478/tcp+udp`, `443/tcp`, `49152-65535/udp`).
+* Serviços auxiliares: `postgres` (só na rede interna) e `coturn` (`3478/tcp+udp`, `49152-65535/udp`).
 
 ### Modo B — StayCloud PaaS (Node + Binário Go)
 * Arquivo: [server.js](server.js) + [package.json](package.json) raiz (`npm start`).
@@ -81,9 +81,9 @@ Veja o template completo em [infra/.env.example](infra/.env.example).
 
 * `PORT` — Porta HTTP/WS pública (padrão `8080`).
 * `DATABASE_URL` — URL do PostgreSQL com RLS (se vazia, opera com `MemoryStore`).
-* `JWT_SECRET` / `AUDIT_MASTER_KEY` — Chaves criptográficas da API e da auditoria forense.
-* `ADMIN_INITIAL_PASSWORD` / `SUPER_ADMIN_PASSWORD` — Senha inicial do seed e do login master. Se apenas uma for definida, o servidor aplica o mesmo valor para ambas (fallback de desenvolvimento: `VeloDeskAdmin2026!`).
-* `TURN_SECRET`, `TURN_REALM`, `STUN_URL`, `TURN_URL`, `TURN_TTL_SECONDS` — Configuração STUN/TURN efêmera (HMAC-SHA1).
+* `JWT_SECRET` / `AUDIT_MASTER_KEY` / `TURN_SECRET` — Obrigatórias, sem valor padrão: o servidor não inicia sem elas. Gere com `openssl rand -hex 32`.
+* `ADMIN_INITIAL_PASSWORD` — Senha de `admin@velodesk.com`, exigida apenas quando ainda não há usuários.
+* `TURN_REALM`, `STUN_URL`, `TURN_URL`, `TURN_TTL_SECONDS` — Configuração STUN/TURN efêmera (HMAC-SHA1).
 
 ---
 
@@ -97,6 +97,8 @@ cargo check; cargo fmt --check; cargo clippy --all-targets --all-features -- -D 
 # Server (Go)
 cd server
 gofmt -l -w .; go vet ./...; go test -v -race -cover ./...
+# Isolamento entre tenants em Postgres real (use um banco descartável)
+$env:TEST_DATABASE_URL="postgres://..."; go test -run TestPostgres ./internal/database
 
 # Viewer (React/Vitest)
 npm test

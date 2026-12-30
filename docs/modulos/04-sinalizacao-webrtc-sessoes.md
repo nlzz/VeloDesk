@@ -1,5 +1,7 @@
 # Módulo 4 — Sinalização WebRTC, Controle de Sessão e Roteamento Seguro
 
+> **Leia antes:** [Decisões de arquitetura](../DECISOES.md) prevalecem sobre este documento.
+
 > **Documento Principal:** [Arquitetura VeloDesk (`ARQUITETURA_VELODESK.md`)](../ARQUITETURA_VELODESK.md)  
 > **Etapa do Roadmap:** Etapa 3 — Gate Local Fail-Closed & Sinalização Autorizada (em conjunto com o [Módulo 3](./03-autorizacao-baixo-nivel-terminal.md))  
 > **Tag Git Alvo:** `v2.3.0-phase3`  

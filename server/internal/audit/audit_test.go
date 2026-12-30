@@ -71,3 +71,15 @@ func TestAuditHashChainAndTamperDetection(t *testing.T) {
 		t.Fatal("Deleção de evento intermediário não foi detectada!")
 	}
 }
+
+func TestAuditHashSurvivesTimestamptzPrecision(t *testing.T) {
+	mgr := NewManager([]byte("k"))
+	evt, err := mgr.CreateAuditEvent(uuid.New(), nil, "X", nil, time.Date(2026, 1, 1, 0, 0, 0, 123456789, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evt.CreatedAt = evt.CreatedAt.Round(time.Microsecond) // o que o Postgres devolve
+	if ok, err := mgr.VerifyChain([]database.AuditEvent{*evt}); !ok {
+		t.Fatalf("evento íntegro acusado de adulteração: %v", err)
+	}
+}

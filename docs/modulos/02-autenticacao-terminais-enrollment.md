@@ -1,5 +1,7 @@
 # Módulo 02: Identidade, Provisionamento e Autenticação de Terminais
 
+> **Leia antes:** [Decisões de arquitetura](../DECISOES.md) prevalecem sobre este documento.
+
 > **Navegação:** [← Voltar para Arquitetura Principal (`ARQUITETURA_VELODESK.md`)](../ARQUITETURA_VELODESK.md)  
 > **Etapa do Roadmap:** Etapa 2 — Autenticação de Terminais, Enrollment e Presença  
 > **Tag Git Alvo:** `v2.2.0-phase2`  

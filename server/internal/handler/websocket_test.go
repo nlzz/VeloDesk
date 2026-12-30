@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,7 +31,6 @@ func TestIntegrationEndpoints(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", h.HandleWebSocket)
 	mux.HandleFunc("/api/v1/health", h.HandleHealth)
-	mux.HandleFunc("/api/v1/turn-credentials", h.HandleTURNCredentials)
 
 	server := httptest.NewServer(mux)
 	defer server.Close()
@@ -46,21 +44,18 @@ func TestIntegrationEndpoints(t *testing.T) {
 		t.Fatalf("expected 200 OK from /health, got %d", res.StatusCode)
 	}
 
-	// 2. Testa /api/v1/turn-credentials
-	resTurn, err := http.Get(server.URL + "/api/v1/turn-credentials?client_id=test-agent")
+	// 2. ticket_token é entregue a quem abre chamado sem login e não pode alcançar a sinalização
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
+	ticketToken, err := auth.GenerateTicketToken(cfg.JWTSecret, uuid.New(), uuid.New(), time.Hour)
 	if err != nil {
-		t.Fatalf("failed to GET /turn-credentials: %v", err)
+		t.Fatalf("falha ao gerar ticket_token: %v", err)
 	}
-	var turnResp auth.TURNCredentialsResponse
-	if err := json.NewDecoder(resTurn.Body).Decode(&turnResp); err != nil {
-		t.Fatalf("failed to decode turn response: %v", err)
-	}
-	if len(turnResp.ICEServers) != 2 {
-		t.Fatalf("expected 2 ICE servers, got %d", len(turnResp.ICEServers))
+	_, respTicket, errTicket := websocket.DefaultDialer.Dial(wsURL+"?token="+ticketToken, nil)
+	if errTicket == nil || respTicket == nil || respTicket.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("ticket_token deveria receber 401 em /ws, obtido: %v", respTicket)
 	}
 
 	// 3. Testa WebSocket /ws SEM token (deve falhar com 401 Unauthorized)
-	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
 	_, respNoToken, errNoToken := websocket.DefaultDialer.Dial(wsURL, nil)
 	if errNoToken == nil {
 		t.Fatalf("esperava erro ao conectar websocket sem token JWT")

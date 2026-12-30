@@ -93,20 +93,8 @@ func (c *Client) WritePump() {
 				return
 			}
 
-			w, err := c.Conn.NextWriter(websocket.TextMessage)
-			if err != nil {
-				return
-			}
-			w.Write(message)
-
-			// Despeja mensagens pendentes no mesmo frame se houver
-			n := len(c.Send)
-			for i := 0; i < n; i++ {
-				w.Write([]byte{'\n'})
-				w.Write(<-c.Send)
-			}
-
-			if err := w.Close(); err != nil {
+			// Um JSON por frame: viewer e agent fazem parse do frame inteiro.
+			if err := c.Conn.WriteMessage(websocket.TextMessage, message); err != nil {
 				return
 			}
 
@@ -121,25 +109,28 @@ func (c *Client) WritePump() {
 
 // SendJSON serializa e enfileira uma mensagem JSON
 func (c *Client) SendJSON(v interface{}) error {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	if c.closed {
-		return nil
-	}
-
 	data, err := jsonMarshal(v)
 	if err != nil {
 		return err
 	}
+	c.enqueue(data)
+	return nil
+}
 
+// enqueue nunca bloqueia: um cliente que não drena o buffer é desconectado.
+func (c *Client) enqueue(data []byte) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if c.closed {
+		return
+	}
 	select {
 	case c.Send <- data:
 	default:
 		log.Printf("[Signaling] Buffer de envio cheio para cliente %s. Desconectando.", c.ID)
 		go c.Close()
 	}
-	return nil
 }
 
 // Close fecha o canal de envio com segurança concorrente

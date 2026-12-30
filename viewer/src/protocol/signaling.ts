@@ -3,10 +3,9 @@
  */
 
 export interface TURNCredentials {
-  username: string;
-  credential: string;
+  ice_servers: RTCIceServer[];
   ttl: number;
-  uris: string[];
+  expires_at: number;
 }
 
 export interface ConnectRequestMessage {

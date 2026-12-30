@@ -2,9 +2,13 @@ package signaling
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"velodesk-server/internal/config"
 )
 
@@ -134,5 +138,48 @@ func TestHubRegistrationAndSession(t *testing.T) {
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatalf("timed out waiting for forwarded offer")
+	}
+}
+
+func TestReconnectKeepsNewAgentRegistered(t *testing.T) {
+	hub := NewHub(&config.Config{})
+	reg, _ := json.Marshal(RegisterMessage{Type: TypeRegister, AgentID: "123-456-789"})
+	oldConn := &Client{Hub: hub, Send: make(chan []byte, 1)}
+	newConn := &Client{Hub: hub, Send: make(chan []byte, 1)}
+
+	hub.HandleMessage(oldConn, reg)
+	hub.HandleMessage(newConn, reg)
+	hub.UnregisterClient(oldConn)
+
+	if hub.agents["123-456-789"] != newConn {
+		t.Fatal("a queda da conexão antiga removeu o agente reconectado")
+	}
+}
+
+func TestWritePumpSendsOneJSONPerFrame(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		c := NewClient(nil, conn)
+		for i := 0; i < 3; i++ {
+			_ = c.SendJSON(HeartbeatMessage{Type: TypePong})
+		}
+		c.WritePump()
+	}))
+	defer server.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for i := 0; i < 3; i++ {
+		var msg HeartbeatMessage
+		if err := conn.ReadJSON(&msg); err != nil {
+			t.Fatalf("frame %d não é um JSON único: %v", i, err)
+		}
 	}
 }

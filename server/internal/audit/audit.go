@@ -86,6 +86,8 @@ func (m *Manager) CreateAuditEvent(
 	if timestamp.IsZero() {
 		timestamp = time.Now().UTC()
 	}
+	// TIMESTAMPTZ guarda microssegundos; sem truncar, o hash não confere após reler do banco.
+	timestamp = timestamp.Truncate(time.Microsecond)
 
 	payloadHash, err := ComputePayloadHash(tenantID, eventType, details, timestamp)
 	if err != nil {

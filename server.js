@@ -22,17 +22,11 @@ if (process.platform === 'linux') {
     try {
       fs.chmodSync(goBinary, '755');
       console.log(`[VeloDesk PaaS] Inicializando servidor Go nativo em :${GO_PORT}...`);
-      const defaultAdminPassword =
-        process.env.SUPER_ADMIN_PASSWORD ||
-        process.env.ADMIN_INITIAL_PASSWORD ||
-        'VeloDeskAdmin2026!';
       const proc = spawn(goBinary, [], {
         env: {
           ...process.env,
           PORT: GO_PORT,
           STATIC_DIR: DIST_DIR,
-          ADMIN_INITIAL_PASSWORD: process.env.ADMIN_INITIAL_PASSWORD || defaultAdminPassword,
-          SUPER_ADMIN_PASSWORD: process.env.SUPER_ADMIN_PASSWORD || defaultAdminPassword,
         },
         stdio: 'inherit',
       });

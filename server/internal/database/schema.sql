@@ -269,9 +269,19 @@ ALTER TABLE sessions ADD COLUMN IF NOT EXISTS terminal_profile VARCHAR(32) NOT N
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES client_companies(id) ON DELETE RESTRICT;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS tech_name VARCHAR(255) DEFAULT '';
 
--- Nota operacional RLS: as queries globais em postgres.go (GetUserByEmailGlobal,
--- GetUserByIDGlobal, ListAllUsers, CountUsers, CountDevicesByTenant) exigem
--- role Postgres com BYPASSRLS ou migração futura para views/funções SECURITY DEFINER.
+-- Papel assumido por WithTenantTx. A conexão em si (dona do schema) precisa ser superusuário ou
+-- BYPASSRLS, porque as queries globais em postgres.go (login por e-mail, contagens) cruzam tenants.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'velodesk_app') THEN
+        CREATE ROLE velodesk_app NOLOGIN NOSUPERUSER NOBYPASSRLS;
+    END IF;
+END $$;
+GRANT velodesk_app TO CURRENT_USER;
+GRANT USAGE ON SCHEMA public TO velodesk_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO velodesk_app;
+REVOKE ALL ON tenants FROM velodesk_app;
+REVOKE UPDATE, DELETE ON audit_events FROM velodesk_app;
 
 -- =========================================================================
 -- CONFIGURAÇÃO MANDATÓRIA DE ROW-LEVEL SECURITY (RLS) FORÇADO
@@ -281,89 +291,76 @@ ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE users FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_users_tenant_isolation ON users;
 CREATE POLICY rls_users_tenant_isolation ON users
-    AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
 ALTER TABLE client_companies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE client_companies FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_client_companies_tenant_isolation ON client_companies;
 CREATE POLICY rls_client_companies_tenant_isolation ON client_companies
-    AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
 ALTER TABLE portfolio_assignments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE portfolio_assignments FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_portfolio_assignments_tenant_isolation ON portfolio_assignments;
 CREATE POLICY rls_portfolio_assignments_tenant_isolation ON portfolio_assignments
-    AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
 ALTER TABLE device_groups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE device_groups FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_device_groups_tenant_isolation ON device_groups;
 CREATE POLICY rls_device_groups_tenant_isolation ON device_groups
-    AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
 ALTER TABLE tags ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tags FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_tags_tenant_isolation ON tags;
 CREATE POLICY rls_tags_tenant_isolation ON tags
-    AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
 ALTER TABLE devices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE devices FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_devices_tenant_isolation ON devices;
 CREATE POLICY rls_devices_tenant_isolation ON devices
-    AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
 ALTER TABLE device_tags ENABLE ROW LEVEL SECURITY;
 ALTER TABLE device_tags FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_device_tags_tenant_isolation ON device_tags;
 CREATE POLICY rls_device_tags_tenant_isolation ON device_tags
-    AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
 ALTER TABLE tickets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tickets FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_tickets_tenant_isolation ON tickets;
 CREATE POLICY rls_tickets_tenant_isolation ON tickets
-    AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
 ALTER TABLE ticket_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ticket_messages FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_ticket_messages_tenant_isolation ON ticket_messages;
 CREATE POLICY rls_ticket_messages_tenant_isolation ON ticket_messages
-    AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
 ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sessions FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_sessions_tenant_isolation ON sessions;
 CREATE POLICY rls_sessions_tenant_isolation ON sessions
-    AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
 ALTER TABLE file_transfers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE file_transfers FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_file_transfers_tenant_isolation ON file_transfers;
 CREATE POLICY rls_file_transfers_tenant_isolation ON file_transfers
-    AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
 ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_events FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_audit_events_tenant_isolation ON audit_events;
 CREATE POLICY rls_audit_events_tenant_isolation ON audit_events
-    AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 
 ALTER TABLE provider_break_glass_grants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE provider_break_glass_grants FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS rls_provider_break_glass_tenant_isolation ON provider_break_glass_grants;
 CREATE POLICY rls_provider_break_glass_tenant_isolation ON provider_break_glass_grants
-    AS RESTRICTIVE
     USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);

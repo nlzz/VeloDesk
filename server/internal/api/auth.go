@@ -33,10 +33,6 @@ type LoginRequest struct {
 	MFASecret string `json:"mfa_secret,omitempty"`
 }
 
-type SuperAdminLoginRequest struct {
-	Password string `json:"password"`
-}
-
 func (h *AuthHandler) HandleTenantLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		ErrorResponse(w, http.StatusMethodNotAllowed, "Método não permitido")
@@ -187,44 +183,4 @@ func (h *AuthHandler) HandleMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	JSONResponse(w, http.StatusOK, resp)
-}
-
-func (h *AuthHandler) HandleSuperAdminLogin(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		ErrorResponse(w, http.StatusMethodNotAllowed, "Método não permitido")
-		return
-	}
-
-	var req SuperAdminLoginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		ErrorResponse(w, http.StatusBadRequest, "Payload inválido")
-		return
-	}
-
-	if req.Password != h.cfg.SuperAdminPassword {
-		ErrorResponse(w, http.StatusUnauthorized, "Senha de Super Admin incorreta")
-		return
-	}
-
-	// Identificador determinístico para preservar vínculo com grants break-glass
-	// caso a conta seed admin@velodesk.com ainda não esteja cadastrada.
-	superAdminID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("velodesk:platform-provider:default"))
-	if existing, err := h.store.GetUserByEmailGlobal(r.Context(), "admin@velodesk.com"); err == nil && existing != nil && database.IsPlatformProviderRole(existing.Role) {
-		superAdminID = existing.ID
-	}
-	token, err := auth.GenerateToken(h.cfg.JWTSecret, uuid.Nil, superAdminID, "Super Administrator", "admin@velodesk.global", database.RolePlatformProvider, 12*time.Hour)
-	if err != nil {
-		ErrorResponse(w, http.StatusInternalServerError, "Erro ao gerar token")
-		return
-	}
-
-	JSONResponse(w, http.StatusOK, map[string]interface{}{
-		"token": token,
-		"user": map[string]interface{}{
-			"id":    superAdminID,
-			"name":  "Super Administrator",
-			"email": "admin@velodesk.global",
-			"role":  database.RolePlatformProvider,
-		},
-	})
 }

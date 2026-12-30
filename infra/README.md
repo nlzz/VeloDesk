@@ -8,12 +8,12 @@ Este diretório contém os manifestos e arquivos de configuração para provisio
 
 | Porta | Protocolo | Serviço | Descrição |
 | :--- | :--- | :--- | :--- |
-| `5432` | TCP | PostgreSQL 16 | Persistência multi-tenant com Row-Level Security (RLS) |
-| `123` | UDP | Chrony (NTP) | Sincronização temporal Stratum 1 (`pool.ntp.br`) para auditoria |
 | `3478` | UDP & TCP | Coturn (STUN/TURN) | Descoberta de IP público e relay P2P |
 | `5349` | TCP | Coturn (TURN TLS) | Conexões de relay seguras (sem conflito com o Traefik na `443`) |
 | `49152-65535` | UDP | Coturn Dynamic Relay | Faixa de portas dinâmicas para encaminhamento RTP |
-| `8080` | TCP (HTTP/WS) | Signaling & Hub (`velodesk-server`) | API REST, sinalização SDP/ICE, Hub WS e interface Web |
+| `127.0.0.1:8080` | TCP (HTTP/WS) | Signaling & Hub (`velodesk-server`) | API REST, sinalização SDP/ICE, Hub WS e interface Web, publicados pelo proxy TLS |
+
+O PostgreSQL não publica porta: use `docker exec -it velodesk-postgres psql -U velodesk`. O relógio vem do host; confira com `timedatectl`.
 
 ---
 
@@ -44,10 +44,10 @@ Este diretório contém os manifestos e arquivos de configuração para provisio
 2. **Configuração do `.env`:**
    ```bash
    cp .env.example .env
-   # Edite o arquivo .env definindo um TURN_SECRET seguro e o domínio da VPS
+   # Preencha os segredos em branco e o domínio da VPS
    nano .env
    ```
-   *Certifique-se de definir a mesma chave secreta em `turnserver.conf` (`static-auth-secret`) e no `.env` (`TURN_SECRET`).*
+   *O `docker compose` recusa subir se faltar algum segredo.*
 
 3. **Subir os containers:**
    ```bash
@@ -67,10 +67,11 @@ Para validar se o STUN e o TURN Relay estão operando corretamente e passando po
 
 1. Acesse a ferramenta oficial do consórcio WebRTC:  
    👉 [https://webrtc.github.io/samples/src/content/peerconnection/trickle-ice/](https://webrtc.github.io/samples/src/content/peerconnection/trickle-ice/)
-2. Obtenha credenciais efêmeras atualizadas via curl ou pelo navegador:
+2. Gere na VPS uma credencial efêmera de 1 hora:
    ```bash
-   curl http://IP_DA_VPS:8080/api/v1/turn-credentials?client_id=trickle-test
+   u="$(( $(date +%s) + 3600 )):trickle-test"; echo "username: $u"
+   echo "credential: $(printf %s "$u" | openssl dgst -sha1 -hmac "$TURN_SECRET" -binary | base64)"
    ```
 3. No Trickle ICE:
    * **STUN Server:** adicione `stun:IP_DA_VPS:3478` e clique em *Gather candidates*. Deve aparecer o candidato do tipo `srflx` (indica descoberta bem-sucedida do seu IP externo).
-   * **TURN Server:** adicione `turn:IP_DA_VPS:3478?transport=udp`, preencha o `username` e a `credential` (gerados pela API) e clique em *Gather candidates*. Deve aparecer o candidato do tipo `relay` (indica que a VPS está pronta para contornar redes com NAT simétrico).
+   * **TURN Server:** adicione `turn:IP_DA_VPS:3478?transport=udp`, preencha o `username` e a `credential` (gerados acima) e clique em *Gather candidates*. Deve aparecer o candidato do tipo `relay` (indica que a VPS está pronta para contornar redes com NAT simétrico).

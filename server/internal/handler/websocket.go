@@ -98,22 +98,3 @@ func (h *Handler) HandleHealth(w http.ResponseWriter, r *http.Request) {
 		"stats":   stats,
 	})
 }
-
-// HandleTURNCredentials entrega credenciais efêmeras TURN via API REST (RFC 5766)
-func (h *Handler) HandleTURNCredentials(w http.ResponseWriter, r *http.Request) {
-	clientID := r.URL.Query().Get("client_id")
-	if clientID == "" {
-		clientID = "rest-client"
-	}
-
-	creds := auth.GenerateTURNCredentials(
-		h.cfg.TurnSecret,
-		h.cfg.StunURL,
-		h.cfg.TurnURL,
-		clientID,
-		h.cfg.TurnTTL,
-	)
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(creds)
-}

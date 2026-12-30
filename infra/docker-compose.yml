@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   postgres:
     image: postgres:16-alpine
@@ -7,10 +5,8 @@ services:
     restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-velodesk}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-velodesk_secure_db_pass_change_in_prod}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?gere com openssl rand -hex 32}
       POSTGRES_DB: ${POSTGRES_DB:-velodesk}
-    ports:
-      - "5432:5432"
     volumes:
       - velodesk_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -19,20 +15,14 @@ services:
       timeout: 5s
       retries: 5
 
-  chrony:
-    image: cturra/ntp:latest
-    container_name: velodesk-chrony
-    restart: always
-    environment:
-      - NTP_SERVERS=a.st1.ntp.br,b.st1.ntp.br,c.st1.ntp.br,pool.ntp.br
-    ports:
-      - "123:123/udp"
-
   coturn:
     image: coturn/coturn:latest
     container_name: velodesk-coturn
     restart: always
     network_mode: "host"
+    command:
+      - "--static-auth-secret=${TURN_SECRET:?gere com openssl rand -hex 32}"
+      - "--realm=${TURN_REALM:-turn.velodesk.staycloud.com}"
     volumes:
       - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
     environment:
@@ -45,18 +35,17 @@ services:
     container_name: velodesk-signaling
     restart: always
     ports:
-      - "${PORT:-8080}:8080"
+      - "127.0.0.1:${PORT:-8080}:8080" # Docker ignora o UFW: só o proxy TLS do host alcança
     environment:
       - PORT=8080
-      - DATABASE_URL=${DATABASE_URL:-postgres://velodesk:velodesk_secure_db_pass_change_in_prod@postgres:5432/velodesk?sslmode=disable}
-      - JWT_SECRET=${JWT_SECRET:-velodesk_enterprise_jwt_super_secret_key_32_bytes}
-      - AUDIT_MASTER_KEY=${AUDIT_MASTER_KEY:-velodesk_forensic_audit_hmac_master_secret_2026}
-      - ADMIN_INITIAL_PASSWORD=${ADMIN_INITIAL_PASSWORD:-VeloDeskAdmin2026!}
-      - SUPER_ADMIN_PASSWORD=${SUPER_ADMIN_PASSWORD:-VeloDeskAdmin2026!}
-      - TURN_SECRET=${TURN_SECRET:-velodesk_super_secret_turn_key_change_in_production}
+      - DATABASE_URL=${DATABASE_URL:-postgres://${POSTGRES_USER:-velodesk}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-velodesk}?sslmode=disable}
+      - JWT_SECRET=${JWT_SECRET:?gere com openssl rand -hex 32}
+      - AUDIT_MASTER_KEY=${AUDIT_MASTER_KEY:?gere com openssl rand -hex 32}
+      - ADMIN_INITIAL_PASSWORD=${ADMIN_INITIAL_PASSWORD:-}
+      - TURN_SECRET=${TURN_SECRET}
       - TURN_REALM=${TURN_REALM:-turn.velodesk.staycloud.com}
-      - STUN_URL=${STUN_URL:-stun:127.0.0.1:3478}
-      - TURN_URL=${TURN_URL:-turn:127.0.0.1:3478}
+      - STUN_URL=${STUN_URL:?use o endereço público stun:DOMINIO:3478}
+      - TURN_URL=${TURN_URL:?use o endereço público turn:DOMINIO:3478}
       - TURN_TTL_SECONDS=${TURN_TTL_SECONDS:-86400}
     depends_on:
       postgres:

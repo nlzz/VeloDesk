@@ -25,6 +25,9 @@ import (
 
 func main() {
 	cfg := config.LoadConfig()
+	if names := cfg.UnusableSecrets(); len(names) > 0 {
+		log.Fatalf("[Config] Defina valores próprios para: %s (ex.: openssl rand -hex 32)", strings.Join(names, ", "))
+	}
 
 	// 1. Inicializa persistência (PostgreSQL com RLS ou MemoryStore para dev/standalone)
 	var store database.Store
@@ -64,9 +67,8 @@ func main() {
 	// 4. WebSocket de Sinalização WebRTC (P2P e TURN Relay)
 	mux.HandleFunc("/ws", h.HandleWebSocket)
 
-	// 5. Endpoints de Diagnóstico e Credenciais TURN
+	// 5. Endpoint de Diagnóstico
 	mux.HandleFunc("/api/v1/health", h.HandleHealth)
-	mux.HandleFunc("/api/v1/turn-credentials", h.HandleTURNCredentials)
 
 	// 6. Servidor de Arquivos Estáticos com Fallback SPA (Single Page Application)
 	fs := http.FileServer(http.Dir(cfg.StaticDir))
@@ -147,9 +149,11 @@ func seedSuperAdmin(store database.Store, cfg *config.Config) {
 	}
 
 	if count == 0 {
-		initialPassword := cfg.AdminInitialPassword
+		if !config.IsUsableSecret(cfg.AdminInitialPassword) {
+			log.Fatal("[Seed] Defina ADMIN_INITIAL_PASSWORD com um valor próprio para criar o primeiro administrador")
+		}
 
-		passHash, err := auth.HashPassword(initialPassword, auth.DefaultArgon2Params)
+		passHash, err := auth.HashPassword(cfg.AdminInitialPassword, auth.DefaultArgon2Params)
 		if err != nil {
 			log.Fatalf("[Seed] Erro crítico ao gerar hash da senha do super-admin: %v", err)
 		}

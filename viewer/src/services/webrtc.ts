@@ -62,12 +62,8 @@ export class WebRTCClient {
 
     const iceServers: RTCIceServer[] = [];
 
-    if (turnCreds && turnCreds.uris && turnCreds.uris.length > 0) {
-      iceServers.push({
-        urls: turnCreds.uris,
-        username: turnCreds.username,
-        credential: turnCreds.credential,
-      });
+    if (turnCreds?.ice_servers?.length) {
+      iceServers.push(...turnCreds.ice_servers);
     } else {
       // Fallback para STUN público se nada fornecido
       iceServers.push({

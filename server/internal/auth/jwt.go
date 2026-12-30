@@ -14,6 +14,9 @@ var (
 	ErrNoClaims     = errors.New("declarações do token ausentes")
 )
 
+// sessionIssuer distingue o token de sessão do ticket_token, assinado com o mesmo segredo.
+const sessionIssuer = "velodesk-enterprise-hub"
+
 // JWTClaims define os campos padronizados do token de sessão.
 type JWTClaims struct {
 	TenantID uuid.UUID `json:"tenant_id"`
@@ -37,7 +40,7 @@ func GenerateToken(secret string, tenantID, userID uuid.UUID, name, email, role 
 			Subject:   userID.String(),
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
-			Issuer:    "velodesk-enterprise-hub",
+			Issuer:    sessionIssuer,
 		},
 	}
 
@@ -57,7 +60,7 @@ func ValidateToken(secret string, tokenStr string) (*JWTClaims, error) {
 			return nil, fmt.Errorf("método de assinatura inesperado: %v", t.Header["alg"])
 		}
 		return []byte(secret), nil
-	})
+	}, jwt.WithIssuer(sessionIssuer))
 
 	if err != nil || !token.Valid {
 		return nil, ErrInvalidToken

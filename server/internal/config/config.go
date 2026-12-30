@@ -6,7 +6,18 @@ import (
 	"time"
 )
 
-const defaultAdminPassword = "VeloDeskAdmin2026!"
+// publishedSecrets já foram valores padrão deste repositório, que é público: nunca podem valer.
+var publishedSecrets = map[string]bool{
+	"velodesk_super_secret_turn_key_change_in_production": true,
+	"velodesk_enterprise_jwt_super_secret_key_32_bytes":   true,
+	"velodesk_forensic_audit_hmac_master_secret_2026":     true,
+	"VeloDeskAdmin2026!": true,
+}
+
+// IsUsableSecret rejeita segredos ausentes ou já publicados.
+func IsUsableSecret(v string) bool {
+	return v != "" && !publishedSecrets[v]
+}
 
 // Config armazena as configurações de ambiente do VeloDesk Server
 type Config struct {
@@ -22,32 +33,19 @@ type Config struct {
 	JWTSecret            string
 	AuditMasterKey       string
 	AdminInitialPassword string
-	SuperAdminPassword   string
 }
 
-// LoadConfig carrega as configurações das variáveis de ambiente com fallbacks seguros
+// LoadConfig carrega as configurações das variáveis de ambiente. Segredos não têm valor padrão.
 func LoadConfig() *Config {
 	port := getEnv("PORT", "8080")
-	turnSecret := getEnv("TURN_SECRET", "velodesk_super_secret_turn_key_change_in_production")
+	turnSecret := getEnv("TURN_SECRET", "")
 	turnRealm := getEnv("TURN_REALM", "turn.velodesk.local")
 	stunURL := getEnv("STUN_URL", "stun:turn.velodesk.local:3478")
 	turnURL := getEnv("TURN_URL", "turn:turn.velodesk.local:3478")
 	staticDir := getEnv("STATIC_DIR", "./web")
 	databaseURL := getEnv("DATABASE_URL", "")
-	jwtSecret := getEnv("JWT_SECRET", "velodesk_enterprise_jwt_super_secret_key_32_bytes")
-	auditMasterKey := getEnv("AUDIT_MASTER_KEY", "velodesk_forensic_audit_hmac_master_secret_2026")
-
-	// Unifica fallback entre ADMIN_INITIAL_PASSWORD e SUPER_ADMIN_PASSWORD
-	adminInitialPassword := getEnv("ADMIN_INITIAL_PASSWORD", "")
-	superAdminPassword := getEnv("SUPER_ADMIN_PASSWORD", "")
-	if superAdminPassword == "" && adminInitialPassword != "" {
-		superAdminPassword = adminInitialPassword
-	} else if superAdminPassword == "" {
-		superAdminPassword = defaultAdminPassword
-	}
-	if adminInitialPassword == "" {
-		adminInitialPassword = superAdminPassword
-	}
+	jwtSecret := getEnv("JWT_SECRET", "")
+	auditMasterKey := getEnv("AUDIT_MASTER_KEY", "")
 
 	ttlSecsStr := getEnv("TURN_TTL_SECONDS", "86400")
 	ttlSecs, err := strconv.Atoi(ttlSecsStr)
@@ -67,9 +65,23 @@ func LoadConfig() *Config {
 		DatabaseURL:          databaseURL,
 		JWTSecret:            jwtSecret,
 		AuditMasterKey:       auditMasterKey,
-		AdminInitialPassword: adminInitialPassword,
-		SuperAdminPassword:   superAdminPassword,
+		AdminInitialPassword: getEnv("ADMIN_INITIAL_PASSWORD", ""),
 	}
+}
+
+// UnusableSecrets lista as variáveis de segredo ausentes ou com valor já publicado.
+func (c *Config) UnusableSecrets() []string {
+	var names []string
+	for _, s := range [][2]string{
+		{"JWT_SECRET", c.JWTSecret},
+		{"AUDIT_MASTER_KEY", c.AuditMasterKey},
+		{"TURN_SECRET", c.TurnSecret},
+	} {
+		if !IsUsableSecret(s[1]) {
+			names = append(names, s[0])
+		}
+	}
+	return names
 }
 
 func getEnv(key, defaultValue string) string {

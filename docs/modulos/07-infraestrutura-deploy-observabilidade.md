@@ -1,5 +1,7 @@
 # Módulo 7 — Infraestrutura, Deploy, Distribuição Assinada e Observabilidade
 
+> **Leia antes:** [Decisões de arquitetura](../DECISOES.md) prevalecem sobre este documento.
+
 > **Documento Principal:** [Arquitetura VeloDesk (`ARQUITETURA_VELODESK.md`)](../ARQUITETURA_VELODESK.md)  
 > **Etapa do Roadmap:** Etapa 6 — Infraestrutura, Empacotamento Assinado e Produção  
 > **Tag Git Alvo:** `v3.0.0`  

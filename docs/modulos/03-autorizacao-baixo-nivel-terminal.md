@@ -1,5 +1,7 @@
 # Módulo 03: Motor de Autorização em Baixo Nível no Terminal (`velodesk-agent`)
 
+> **Leia antes:** [Decisões de arquitetura](../DECISOES.md) prevalecem sobre este documento.
+
 > **Navegação:** [← Voltar para Arquitetura Principal (`ARQUITETURA_VELODESK.md`)](../ARQUITETURA_VELODESK.md)  
 > **Etapa do Roadmap:** Etapa 3 — Gate Local Fail-Closed & Sinalização Autorizada (M3 + M4)  
 > **Tag Git Alvo:** `v2.3.0-phase3`  

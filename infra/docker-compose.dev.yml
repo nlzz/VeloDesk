@@ -35,7 +35,6 @@ services:
       - JWT_SECRET=${JWT_SECRET:-velodesk_dev_jwt_secret_not_for_production_32b}
       - AUDIT_MASTER_KEY=${AUDIT_MASTER_KEY:-velodesk_dev_audit_key_not_for_production}
       - ADMIN_INITIAL_PASSWORD=${ADMIN_INITIAL_PASSWORD:-VeloDeskDev2026!}
-      - SUPER_ADMIN_PASSWORD=${SUPER_ADMIN_PASSWORD:-VeloDeskDev2026!}
       - TURN_SECRET=${TURN_SECRET:-velodesk_dev_turn_secret_not_for_production}
       - TURN_REALM=${TURN_REALM:-turn.velodesk.local}
       - STUN_URL=${STUN_URL:-stun:127.0.0.1:3478}

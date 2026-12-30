@@ -71,7 +71,8 @@ func (h *Hub) UnregisterClient(c *Client) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if c.Role == RoleAgent && c.ID != "" {
+	// Compara a conexão: após uma reconexão, o ID já pertence ao cliente novo.
+	if c.Role == RoleAgent && h.agents[c.ID] == c {
 		delete(h.agents, c.ID)
 		log.Printf("[Signaling] Agente desconectado: ID %s", c.ID)
 	} else if c.Role == RoleViewer && c.ID != "" {
@@ -287,12 +288,7 @@ func (h *Hub) forwardToPeer(c *Client, raw []byte, msgType string) {
 	}
 
 	if peer != nil {
-		// Repasse zero-copy direto dos bytes recebidos
-		peer.mu.RLock()
-		defer peer.mu.RUnlock()
-		if !peer.closed {
-			peer.Send <- raw
-		}
+		peer.enqueue(raw)
 	}
 }
 
