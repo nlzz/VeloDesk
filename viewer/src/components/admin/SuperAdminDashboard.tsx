@@ -21,6 +21,7 @@ import { normalizeRole, roleLabel } from '../../utils/roles';
 import { accessState, readyManagers } from '../../utils/settings';
 import { slugify } from '../../utils/enrollment';
 import { ChangePassword } from '../auth/ChangePassword';
+import { ConfirmDialog, Question } from '../ConfirmDialog';
 import { ProvisionalPassword } from '../ProvisionalPassword';
 
 const ROLE_COLORS: Record<string, string> = {
@@ -67,6 +68,7 @@ export const SuperAdminDashboard: React.FC = () => {
   });
   const [provisional, setProvisional] = useState<{ name: string; email: string; password: string } | null>(null);
   const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const [question, setQuestion] = useState<Question | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -190,8 +192,15 @@ export const SuperAdminDashboard: React.FC = () => {
     }
   };
 
+  const askResetManager = (manager: UserInfo) =>
+    setQuestion({
+      title: `Redefinir a senha de ${manager.name}?`,
+      text: 'Quem estiver usando esta conta sai na hora, e a empresa verá isso na auditoria.',
+      action: 'Redefinir senha',
+      onConfirm: () => handleResetManager(manager),
+    });
+
   const handleResetManager = async (manager: UserInfo) => {
-    if (!window.confirm(`Redefinir a senha de ${manager.name}? Quem estiver usando esta conta sai na hora, e a empresa verá isso na auditoria.`)) return;
     setLoadError(null);
     try {
       const { provisional_password } = await api.resetManagerPassword(manager.id);
@@ -576,7 +585,7 @@ export const SuperAdminDashboard: React.FC = () => {
                             {canReset(u) && (
                               <button
                                 type="button"
-                                onClick={() => handleResetManager(u)}
+                                onClick={() => askResetManager(u)}
                                 className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
                               >
                                 Redefinir senha
@@ -1052,6 +1061,7 @@ export const SuperAdminDashboard: React.FC = () => {
         </div>
       )}
       {isChangingPassword && <ChangePassword onDone={() => setIsChangingPassword(false)} onClose={() => setIsChangingPassword(false)} />}
+      {question && <ConfirmDialog question={question} onClose={() => setQuestion(null)} />}
       {provisional && <ProvisionalPassword {...provisional} onClose={() => setProvisional(null)} />}
     </div>
   );

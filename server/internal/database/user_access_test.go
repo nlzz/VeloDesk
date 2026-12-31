@@ -203,3 +203,35 @@ func TestMutualBlockKeepsOneManager(t *testing.T) {
 		}
 	})
 }
+
+func TestPostgresAndMemoryRefuseTheSameCompanyName(t *testing.T) {
+	stores(t, func(t *testing.T, store database.Store) {
+		ctx := context.Background()
+		tenant := &database.Tenant{Name: "T", Slug: uuid.NewString()}
+		if err := store.CreateTenant(ctx, tenant); err != nil {
+			t.Fatal(err)
+		}
+		company := func(name string) (*database.ClientCompany, error) {
+			cc := &database.ClientCompany{TenantID: tenant.ID, Name: name, Slug: uuid.NewString()}
+			return cc, store.CreateClientCompany(ctx, cc)
+		}
+		if _, err := company("Oficina Central"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := company("oficina central"); !errors.Is(err, database.ErrAlreadyExists) {
+			t.Errorf("criar só trocando as maiúsculas: %v", err)
+		}
+		other, err := company("Padaria")
+		if err != nil {
+			t.Fatal(err)
+		}
+		other.Name = "OFICINA CENTRAL"
+		if err := store.UpdateClientCompany(ctx, other); !errors.Is(err, database.ErrAlreadyExists) {
+			t.Errorf("renomear só trocando as maiúsculas: %v", err)
+		}
+		other.Name = "PADARIA"
+		if err := store.UpdateClientCompany(ctx, other); err != nil {
+			t.Errorf("corrigir as maiúsculas do próprio nome: %v", err)
+		}
+	})
+}

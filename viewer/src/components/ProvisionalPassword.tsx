@@ -11,6 +11,7 @@ interface ProvisionalPasswordProps {
 /** Mostra a senha provisória, que não aparece de novo: só o botão fecha. */
 export const ProvisionalPassword: React.FC<ProvisionalPasswordProps> = ({ name, email, password, onClose }) => {
   const ref = useRef<HTMLDialogElement>(null);
+  const copyRef = useRef<HTMLButtonElement>(null);
   const [copied, setCopied] = useState<boolean | null>(null);
   const message = `Olá, ${name}. Este é o seu acesso ao VeloDesk:
 
@@ -20,7 +21,10 @@ Senha provisória: ${password}
 
 A senha vale por 72 horas e só serve para o primeiro acesso, quando você cria a sua.`;
 
-  useEffect(() => ref.current?.showModal(), []);
+  useEffect(() => {
+    ref.current?.showModal();
+    copyRef.current?.focus(); // um Enter distraído copia, em vez de fechar e perder a senha
+  }, []);
 
   const handleCopy = () =>
     navigator.clipboard.writeText(message).then(
@@ -34,7 +38,7 @@ A senha vale por 72 horas e só serve para o primeiro acesso, quando você cria 
       aria-labelledby="provisional-title"
       onCancel={(e) => e.preventDefault()}
       onClose={() => ref.current?.showModal()} // o navegador fecha no segundo Esc, mesmo com o cancelamento acima
-      className="bg-slate-900 text-slate-200 border border-slate-800 rounded-3xl max-w-md w-[calc(100%-2rem)] p-6 space-y-4 shadow-2xl backdrop:bg-black/75"
+      className="!m-auto bg-slate-900 text-slate-200 border border-slate-800 rounded-3xl max-w-md w-[calc(100%-2rem)] p-6 space-y-4 shadow-2xl backdrop:bg-black/75"
     >
       <h2 id="provisional-title" className="text-sm font-bold text-slate-100">
         Senha provisória de {name}
@@ -53,6 +57,7 @@ A senha vale por 72 horas e só serve para o primeiro acesso, quando você cria 
           Já enviei, fechar
         </button>
         <button
+          ref={copyRef}
           type="button"
           onClick={handleCopy}
           className="px-5 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl transition flex items-center gap-2"

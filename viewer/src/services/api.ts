@@ -52,6 +52,14 @@ export interface DeviceGroup {
 export interface ClientCompany {
   id: string;
   name: string;
+  status: 'ACTIVE' | 'SUSPENDED';
+}
+
+/** Vínculo de um técnico com uma empresa que ele atende. */
+export interface CompanyLink {
+  id: string;
+  user_id: string;
+  client_company_id: string;
 }
 
 /** Botão "Chamar o suporte" de uma empresa; sem nome, são os computadores internos. */
@@ -365,6 +373,39 @@ class ApiService {
       method: 'POST',
       body: JSON.stringify({ name, slug }),
     });
+  }
+
+  public async updateClientCompany(id: string, change: { name?: string; status?: ClientCompany['status'] }): Promise<ClientCompany> {
+    return this.request<ClientCompany>(`/api/v1/client-companies/${id}`, { method: 'PUT', body: JSON.stringify(change) });
+  }
+
+  // Equipe
+  public async listTeam(): Promise<UserInfo[]> {
+    return this.request<UserInfo[]>('/api/v1/tenants/users');
+  }
+
+  public async createTeamMember(data: { name: string; email: string; role: string }): Promise<UserInfo & { provisional_password: string }> {
+    return this.request('/api/v1/tenants/users', { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  /** Uma mudança por vez; o servidor encerra na hora o acesso da pessoa. */
+  public async changeTeamMember(
+    userId: string,
+    change: { status: 'ACTIVE' | 'BLOCKED' } | { role: string } | { reset_password: true }
+  ): Promise<{ provisional_password?: string; warning?: string }> {
+    return this.request('/api/v1/tenants/users', { method: 'PUT', body: JSON.stringify({ user_id: userId, ...change }) });
+  }
+
+  public async listCompanyLinks(): Promise<CompanyLink[]> {
+    return this.request<CompanyLink[]>('/api/v1/portfolios');
+  }
+
+  public async linkCompany(userId: string, companyId: string): Promise<void> {
+    await this.request('/api/v1/portfolios', { method: 'POST', body: JSON.stringify({ user_id: userId, client_company_id: companyId }) });
+  }
+
+  public async unlinkCompany(linkId: string): Promise<void> {
+    await this.request(`/api/v1/portfolios/${linkId}`, { method: 'DELETE' });
   }
 
   public async listSupportButtons(): Promise<SupportButton[]> {

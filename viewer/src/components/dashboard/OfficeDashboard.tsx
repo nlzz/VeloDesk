@@ -23,7 +23,8 @@ import {
   DeviceTag,
   HelpdeskTicket,
 } from '../../services/api';
-import { canViewAudit, isPlatformProviderRole, normalizeRole } from '../../utils/roles';
+import { canManageCompany, canViewAudit, isPlatformProviderRole } from '../../utils/roles';
+import { SettingsView } from '../settings/SettingsView';
 
 const END_REASONS: Record<string, string> = {
   client_ended: 'O cliente encerrou o acesso.',
@@ -422,7 +423,7 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
         </div>
       )}
 
-      {loadError && (
+      {loadError && activeTab !== 'settings' && (
         <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 mt-4">
           <div role="alert" className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-2xl flex items-center justify-between gap-3 text-xs text-amber-200">
             <span>{loadError}</span>
@@ -462,12 +463,13 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
             onConnectToTicket={askForCode}
             onRefresh={loadDashboardData}
             currentTechName={user?.name || 'Técnico'}
-            canChooseCompanies={['COMPANY_ADMIN', 'PLATFORM_PROVIDER'].includes(normalizeRole(user?.role))}
           />
         )}
 
         {/* Aba de Auditoria Criptográfica (oculta para atendimento e suporte interno) */}
         {activeTab === 'audit' && canViewAudit(user?.role) && <AuditView />}
+
+        {activeTab === 'settings' && user && canManageCompany(user.role) && <SettingsView user={user} />}
 
         {/* Aba de Conexão Direta Standalone */}
         {activeTab === 'direct' && (

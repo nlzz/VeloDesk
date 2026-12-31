@@ -49,6 +49,12 @@ export function canViewAudit(role?: string | null): boolean {
   return norm === 'COMPANY_ADMIN' || norm === 'CORPORATE_AUDITOR';
 }
 
+/** Quem abre Configurações; o master ainda precisa de liberação ativa. */
+export function canManageCompany(role?: string | null): boolean {
+  const norm = normalizeRole(role);
+  return norm === 'COMPANY_ADMIN' || norm === 'PLATFORM_PROVIDER';
+}
+
 export function canEnrollDevices(role?: string | null): boolean {
   const norm = normalizeRole(role);
   return norm === 'COMPANY_ADMIN' || norm === 'SUPPORT_AGENT';

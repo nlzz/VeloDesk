@@ -18,13 +18,11 @@ import {
   Folder,
   FolderPlus,
   Download,
-  Shield,
   Laptop,
 } from 'lucide-react';
 import { RemoteDevice, DeviceGroup, DeviceTag, TenantInfo } from '../../services/api';
 import { DeviceActionModals } from './DeviceActionModals';
 import { EnrollmentModal } from './EnrollmentModal';
-import { GrantModal } from './GrantModal';
 import { canEnrollDevices, normalizeRole } from '../../utils/roles';
 
 interface DevicesViewProps {
@@ -58,7 +56,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   const [isNewTagOpen, setIsNewTagOpen] = useState(false);
   const [isEnrollmentOpen, setIsEnrollmentOpen] = useState(false);
   const canEnroll = canEnrollDevices(role);
-  const [isGrantOpen, setIsGrantOpen] = useState(false);
+  const isTechnician = normalizeRole(role) === 'SUPPORT_AGENT';
 
   // Filtra dispositivos por grupo e tag antes de alimentar a tabela
   const filteredData = useMemo(() => {
@@ -171,7 +169,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           const date = new Date(row.original.last_seen);
           return (
             <span className="text-xs text-slate-400 font-mono">
-              {isNaN(date.getTime()) ? 'Agora' : date.toLocaleTimeString()}
+              {isNaN(date.getTime()) ? 'Agora' : date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}
             </span>
           );
         },
@@ -265,16 +263,6 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             <span>+ Nova Tag</span>
           </button>
 
-          {normalizeRole(role) === 'COMPANY_ADMIN' && (
-            <button
-              type="button"
-              onClick={() => setIsGrantOpen(true)}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
-            >
-              <Shield className="w-4 h-4 text-amber-400" />
-              <span>Liberar suporte master</span>
-            </button>
-          )}
           {canEnroll && (
             <button
               type="button"
@@ -299,10 +287,12 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
 
           <div className="max-w-xl mx-auto space-y-2">
             <h3 className="text-xl font-bold text-slate-100">
-              Nenhum computador conectado ao escritório ainda
+              {isTechnician ? 'Nenhum computador para você atender ainda' : 'Nenhum computador conectado ao escritório ainda'}
             </h3>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Gere um link de cadastro e envie para quem está no computador que você vai atender.
+              {isTechnician
+                ? 'Aqui aparecem os computadores das empresas que você atende. Se falta alguma, peça a um gerente para marcá-la para você em Configurações.'
+                : 'Gere um link de cadastro e envie para quem está no computador que você vai atender.'}
             </p>
           </div>
 
@@ -520,7 +510,6 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         onTagCreated={() => onRefresh?.()}
       />
       {isEnrollmentOpen && <EnrollmentModal tenant={tenant} role={role} onClose={() => setIsEnrollmentOpen(false)} />}
-      {isGrantOpen && <GrantModal onClose={() => setIsGrantOpen(false)} />}
     </div>
   );
 };

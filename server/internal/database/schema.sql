@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS client_companies (
     UNIQUE(tenant_id, name),
     UNIQUE(tenant_id, slug)
 );
+-- "Oficina" e "oficina" são a mesma empresa para quem lê a lista.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_client_companies_name ON client_companies(tenant_id, LOWER(name));
 
 -- 4. Portfolio Assignments (Carteira N:N SUPPORT_AGENT <-> client_companies)
 CREATE TABLE IF NOT EXISTS portfolio_assignments (

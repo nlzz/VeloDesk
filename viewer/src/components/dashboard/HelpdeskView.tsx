@@ -8,14 +8,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { HelpdeskTicket, TicketMessage, api } from '../../services/api';
-import { SupportButtonModal } from './SupportButtonModal';
 
 interface HelpdeskViewProps {
   tickets: HelpdeskTicket[];
   onConnectToTicket: (agentId: string) => void;
   onRefresh: () => void;
   currentTechName: string;
-  canChooseCompanies: boolean;
 }
 
 export const HelpdeskView: React.FC<HelpdeskViewProps> = ({
@@ -23,7 +21,6 @@ export const HelpdeskView: React.FC<HelpdeskViewProps> = ({
   onConnectToTicket,
   onRefresh,
   currentTechName,
-  canChooseCompanies,
 }) => {
   const [selectedTicket, setSelectedTicket] = useState<HelpdeskTicket | null>(null);
   const [messages, setMessages] = useState<TicketMessage[]>([]);
@@ -31,7 +28,6 @@ export const HelpdeskView: React.FC<HelpdeskViewProps> = ({
   const [previewScreenshot, setPreviewScreenshot] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
-  const [isChoosingCompanies, setIsChoosingCompanies] = useState(false);
 
   const filteredTickets = tickets.filter((t) => {
     if (statusFilter === 'ALL') return true;
@@ -83,15 +79,6 @@ export const HelpdeskView: React.FC<HelpdeskViewProps> = ({
         <div className="flex items-center gap-2">
           <LifeBuoy className="w-4 h-4 text-blue-400" />
           <span className="font-semibold text-xs text-slate-200">Fila de Chamados e Helpdesk Integrado</span>
-          {canChooseCompanies && (
-            <button
-              type="button"
-              onClick={() => setIsChoosingCompanies(true)}
-              className="ml-2 px-3 py-1 rounded-lg text-xs font-semibold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700/60 transition"
-            >
-              Quem pode chamar
-            </button>
-          )}
         </div>
 
         <div className="flex items-center gap-1.5 bg-slate-800/80 p-1 rounded-xl border border-slate-700/60">
@@ -294,8 +281,6 @@ export const HelpdeskView: React.FC<HelpdeskViewProps> = ({
           )}
         </div>
       </div>
-
-      {isChoosingCompanies && <SupportButtonModal onClose={() => setIsChoosingCompanies(false)} />}
 
       {/* Modal de Screenshot em Alta Resolução */}
       {previewScreenshot && (

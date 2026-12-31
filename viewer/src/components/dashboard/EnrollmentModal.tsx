@@ -21,6 +21,7 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({ tenant, role, 
   const [newName, setNewName] = useState('');
   const [link, setLink] = useState<{ url: string; expiresAt: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [isNewCompany, setIsNewCompany] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -28,8 +29,9 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({ tenant, role, 
     api
       .listClientCompanies()
       .then((list) => {
-        setCompanies(list);
-        setOwner(list[0]?.id ?? (isAdmin ? NEW_COMPANY : ''));
+        const active = list.filter((c) => c.status !== 'SUSPENDED');
+        setCompanies(active);
+        setOwner(active[0]?.id ?? (isAdmin ? NEW_COMPANY : ''));
       })
       .catch((err) => setError(err.message || 'Erro ao carregar empresas-clientes.'));
   }, [isAdmin]);
@@ -44,6 +46,7 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({ tenant, role, 
         const created = await api.createClientCompany(newName.trim(), slugify(newName));
         setCompanies((prev) => [...(prev ?? []), created]);
         setOwner(created.id);
+        setIsNewCompany(true);
         companyId = created.id;
       }
       const { token, expires_at } = await api.createEnrollmentLink(companyId);
@@ -107,6 +110,11 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({ tenant, role, 
               Válido até {new Date(link.expiresAt).toLocaleString('pt-BR')}. O arquivo não pode ser renomeado. Quem tiver o
               link pode cadastrar computadores nesta empresa.
             </p>
+            {isNewCompany && (
+              <p className="text-amber-200">
+                Sem técnico: só o gerente vê os chamados desta empresa. Marque quem vai atendê-la em Configurações, na parte Equipe.
+              </p>
+            )}
             <div className="pt-2 flex justify-end gap-2 border-t border-slate-800">
               <button
                 type="button"
@@ -148,6 +156,11 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({ tenant, role, 
                 {isAdmin && <option value={INTERNAL}>Computador interno de {tenant?.name || 'nossa empresa'}</option>}
               </select>
             </label>
+            {owner === INTERNAL && (
+              <p className="text-amber-200">
+                Só para computadores da sua própria empresa. Os de clientes precisam estar na empresa deles, e isso não muda depois do cadastro.
+              </p>
+            )}
             {owner === NEW_COMPANY && (
               <label className="block space-y-1.5 text-slate-300">
                 <span>Nome da empresa-cliente</span>
