@@ -30,6 +30,9 @@ export interface UserInfo {
   role: string;
   status?: string;
   created_at?: string;
+  /** Só existe enquanto a pessoa não trocou a senha provisória. */
+  provisional_until?: string;
+  must_change_password?: boolean;
 }
 
 export interface DeviceTag {
@@ -137,13 +140,28 @@ export interface FileTransferRecord {
   created_at: string;
 }
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+  }
+}
+
+const TOKEN_KEY = 'velodesk_token';
+const LOGIN_PATH = '/api/v1/auth/login';
+
 class ApiService {
+  /** Chamado quando o servidor recusa o login guardado: bloqueio, troca de senha ou prazo vencido. */
+  public onSessionEnd: (() => void) | null = null;
+
   private baseUrl: string = '';
   private token: string | null = null;
   private currentTenant: TenantInfo | null = null;
 
   constructor() {
-    this.token = localStorage.getItem('velodesk_token');
+    this.token = localStorage.getItem(TOKEN_KEY);
     const savedTenant = localStorage.getItem('velodesk_tenant');
     if (savedTenant) {
       try {
@@ -157,9 +175,9 @@ class ApiService {
   public setToken(token: string | null) {
     this.token = token;
     if (token) {
-      localStorage.setItem('velodesk_token', token);
+      localStorage.setItem(TOKEN_KEY, token);
     } else {
-      localStorage.removeItem('velodesk_token');
+      localStorage.removeItem(TOKEN_KEY);
     }
   }
 
@@ -193,8 +211,9 @@ class ApiService {
       ...(options.headers as Record<string, string>),
     };
 
-    if (this.token) {
-      headers['Authorization'] = `Bearer ${this.token}`;
+    const sent = this.token;
+    if (sent) {
+      headers['Authorization'] = `Bearer ${sent}`;
     }
 
     if (this.currentTenant?.slug) {
@@ -207,8 +226,13 @@ class ApiService {
     const response = await fetch(`${this.baseUrl}${path}`, {
       ...options,
       headers,
+    }).catch(() => {
+      throw new Error('Sem conexão com o servidor. Confira a internet e tente de novo.');
     });
 
+    if (response.status === 401 && sent && this.token === sent && path !== LOGIN_PATH) {
+      this.endSession(sent);
+    }
     if (!response.ok) {
       let errMsg = `Erro HTTP ${response.status}`;
       try {
@@ -217,7 +241,7 @@ class ApiService {
       } catch {
         // ignore
       }
-      throw new Error(errMsg);
+      throw new ApiError(errMsg, response.status);
     }
 
     const contentType = response.headers.get('content-type') || '';
@@ -226,6 +250,14 @@ class ApiService {
     }
 
     return response.json();
+  }
+
+  private endSession(token: string) {
+    this.token = null;
+    this.setTenant(null);
+    // Outra aba pode já ter guardado um login novo.
+    if (localStorage.getItem(TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
+    this.onSessionEnd?.();
   }
 
   // Public Branding
@@ -237,7 +269,7 @@ class ApiService {
   public async login(email: string, password: string, slug?: string): Promise<{ token: string; user: UserInfo; tenant: TenantInfo | null }> {
     const body: Record<string, string> = { email, password };
     if (slug) body.slug = slug;
-    const res = await this.request<{ token: string; user: UserInfo; tenant: TenantInfo | null }>('/api/v1/auth/login', {
+    const res = await this.request<{ token: string; user: UserInfo; tenant: TenantInfo | null }>(LOGIN_PATH, {
       method: 'POST',
       body: JSON.stringify(body),
     });
@@ -254,6 +286,15 @@ class ApiService {
       this.setTenant(res.tenant);
     }
     return res;
+  }
+
+  /** Troca a própria senha; os outros logins caem e este continua com o token novo. */
+  public async changePassword(current: string, next: string): Promise<void> {
+    const res = await this.request<{ token: string }>('/api/v1/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: current, new_password: next }),
+    });
+    this.setToken(res.token);
   }
 
   public logout() {
@@ -275,9 +316,8 @@ class ApiService {
     status?: string;
     admin_email?: string;
     admin_name?: string;
-    admin_password?: string;
-  }): Promise<TenantInfo> {
-    return this.request<TenantInfo>('/api/v1/admin/tenants', {
+  }): Promise<TenantInfo & { admin_password?: string }> {
+    return this.request('/api/v1/admin/tenants', {
       method: 'POST',
       body: JSON.stringify(data),
     });
@@ -299,14 +339,16 @@ class ApiService {
     tenant_id?: string;
     name: string;
     email: string;
-    password: string;
     role: string;
-    status?: string;
-  }): Promise<UserInfo> {
-    return this.request<UserInfo>('/api/v1/admin/users', {
+  }): Promise<UserInfo & { provisional_password: string }> {
+    return this.request('/api/v1/admin/users', {
       method: 'POST',
       body: JSON.stringify(data),
     });
+  }
+
+  public async resetManagerPassword(userId: string): Promise<{ provisional_password: string }> {
+    return this.request('/api/v1/admin/users', { method: 'PUT', body: JSON.stringify({ user_id: userId }) });
   }
 
   // Devices & Groups

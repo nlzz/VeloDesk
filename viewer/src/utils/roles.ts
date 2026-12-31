@@ -28,6 +28,18 @@ export function normalizeRole(role?: string | null): string {
   }
 }
 
+const ROLE_LABELS: Record<string, string> = {
+  PLATFORM_PROVIDER: 'Master',
+  COMPANY_ADMIN: 'Gerente',
+  SUPPORT_AGENT: 'Técnico',
+  INTERNAL_IT_SUPPORT: 'TI interna',
+  CORPORATE_AUDITOR: 'Auditor',
+};
+
+export function roleLabel(role: string): string {
+  return ROLE_LABELS[normalizeRole(role)] ?? role;
+}
+
 export function isPlatformProviderRole(role?: string | null): boolean {
   return normalizeRole(role) === 'PLATFORM_PROVIDER';
 }

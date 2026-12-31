@@ -439,8 +439,9 @@ func TestSuperAdminAndAuthEndpoints(t *testing.T) {
 	superNoTenantTicketsRR := httptest.NewRecorder()
 	mux.ServeHTTP(superNoTenantTicketsRR, superNoTenantTicketsReq)
 
-	if superNoTenantTicketsRR.Code != http.StatusUnauthorized {
-		t.Fatalf("Esperava 401 Unauthorized para SuperAdmin sem tenant em /api/v1/tickets, obteve %d", superNoTenantTicketsRR.Code)
+	// 401 diria ao painel que o login não vale mais.
+	if superNoTenantTicketsRR.Code != http.StatusBadRequest {
+		t.Fatalf("Esperava 400 para SuperAdmin sem tenant em /api/v1/tickets, obteve %d", superNoTenantTicketsRR.Code)
 	}
 }
 

@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Monitor, LifeBuoy, ShieldCheck, Zap, LogOut, Shield } from 'lucide-react';
 import { TenantInfo, UserInfo } from '../../services/api';
-import { canViewAudit, isPlatformProviderRole } from '../../utils/roles';
+import { canViewAudit, isPlatformProviderRole, roleLabel } from '../../utils/roles';
+import { ChangePassword } from '../auth/ChangePassword';
 
 export type DashboardTab = 'devices' | 'helpdesk' | 'audit' | 'direct';
 
@@ -26,7 +27,9 @@ export const TenantNavbar: React.FC<TenantNavbarProps> = ({
   const navigate = useNavigate();
   const isSuperAdmin = isPlatformProviderRole(user?.role);
   const showAuditTab = canViewAudit(user?.role);
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
   return (
+    <>
     <header className="bg-slate-900 border-b border-slate-800 sticky top-0 z-30 shadow-md">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
         {/* Brand & Tenant Logo */}
@@ -128,10 +131,15 @@ export const TenantNavbar: React.FC<TenantNavbarProps> = ({
             </button>
           )}
 
-          <div className="text-right">
-            <div className="text-xs font-semibold text-slate-200">{user.name}</div>
-            <div className="text-[10px] font-mono text-slate-400">{user.role}</div>
-          </div>
+          <button
+            type="button"
+            onClick={() => setIsChangingPassword(true)}
+            title="Trocar a senha"
+            className="text-right px-2 py-1 rounded-lg hover:bg-slate-800 transition"
+          >
+            <span className="block text-xs font-semibold text-slate-200">{user.name}</span>
+            <span className="block text-[10px] text-slate-400">{roleLabel(user.role)}</span>
+          </button>
 
           <button
             type="button"
@@ -144,5 +152,7 @@ export const TenantNavbar: React.FC<TenantNavbarProps> = ({
         </div>
       </div>
     </header>
+    {isChangingPassword && <ChangePassword onDone={() => setIsChangingPassword(false)} onClose={() => setIsChangingPassword(false)} />}
+    </>
   );
 };

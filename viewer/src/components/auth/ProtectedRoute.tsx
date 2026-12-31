@@ -1,76 +1,75 @@
-import React, { useEffect, useState } from 'react';
-import { Navigate, useLocation } from 'react-router-dom';
-import { api, UserInfo, TenantInfo } from '../../services/api';
-import { isPlatformProviderRole, normalizeRole } from '../../utils/roles';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Navigate } from 'react-router-dom';
+import { api, UserInfo } from '../../services/api';
+import { normalizeRole } from '../../utils/roles';
+import { ChangePassword } from './ChangePassword';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
   requiredRole?: string;
-  onUserLoaded?: (user: UserInfo, tenant: TenantInfo | null) => void;
 }
 
-export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
-  children,
-  requiredRole,
-  onUserLoaded,
-}) => {
-  const location = useLocation();
-  const [isChecking, setIsChecking] = useState(true);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [currentUser, setCurrentUser] = useState<UserInfo | null>(null);
+export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, requiredRole }) => {
+  const [state, setState] = useState<'checking' | 'ready' | 'failed' | 'ended' | 'signedOut'>('checking');
+  const [user, setUser] = useState<UserInfo | null>(null);
+  const [error, setError] = useState('');
 
-  useEffect(() => {
-    const token = api.getToken();
-    if (!token) {
-      setIsChecking(false);
-      setIsAuthenticated(false);
+  const load = useCallback(() => {
+    if (!api.getToken()) {
+      setState('signedOut');
       return;
     }
-
-    // Valida o token e carrega os dados atuais do usuário e tenant
+    setState('checking');
     api
       .getMe()
       .then((res) => {
-        setIsAuthenticated(true);
-        setCurrentUser(res.user);
-        if (onUserLoaded) {
-          onUserLoaded(res.user, res.tenant);
-        }
+        setUser(res.user);
+        setState('ready');
       })
       .catch((err) => {
-        console.warn('[AuthGuard] Sessão inválida ou expirada:', err);
-        api.logout();
-        setIsAuthenticated(false);
-      })
-      .finally(() => {
-        setIsChecking(false);
+        setError(err.message);
+        // Só o 401 apaga o login; servidor fora do ar não é motivo para entrar de novo.
+        setState(api.getToken() ? 'failed' : 'ended');
       });
-  }, [onUserLoaded]);
+  }, []);
 
-  if (isChecking) {
+  useEffect(load, [load]);
+
+  const handleLogout = () => {
+    api.logout();
+    setState('signedOut');
+  };
+
+  if (state === 'checking') {
     return (
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-slate-400 gap-3">
         <div className="w-8 h-8 border-2 border-blue-500/20 border-t-blue-500 rounded-full animate-spin" />
-        <span className="text-xs font-mono tracking-wider">Verificando Credenciais VeloDesk...</span>
+        <span className="text-xs">Entrando no VeloDesk...</span>
       </div>
     );
   }
 
-  if (!isAuthenticated) {
-    return <Navigate to="/login" state={{ from: location }} replace />;
+  if (state === 'failed') {
+    return (
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-slate-300 gap-4 p-4 text-center text-sm">
+        <p role="alert">{error}</p>
+        <button type="button" onClick={load} className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 rounded-xl text-white text-xs font-bold transition">
+          Tentar de novo
+        </button>
+      </div>
+    );
   }
 
-  // Validação de Role específico (ex: SUPERADMIN / PLATFORM_PROVIDER)
-  if (requiredRole && currentUser) {
-    const isProviderReq = isPlatformProviderRole(requiredRole);
-    const hasRequiredRole =
-      normalizeRole(currentUser.role) === normalizeRole(requiredRole) ||
-      (isProviderReq && isPlatformProviderRole(currentUser.role));
+  if (state !== 'ready' || !user) {
+    return <Navigate to="/login" state={{ ended: state === 'ended' }} replace />;
+  }
 
-    if (!hasRequiredRole) {
-      // Se não tem permissão para a tela requerida, redireciona para o dashboard
-      return <Navigate to="/dashboard" replace />;
-    }
+  if (user.must_change_password) {
+    return <ChangePassword forced onDone={load} onClose={handleLogout} />;
+  }
+
+  if (requiredRole && normalizeRole(user.role) !== normalizeRole(requiredRole)) {
+    return <Navigate to="/dashboard" replace />;
   }
 
   return <>{children}</>;

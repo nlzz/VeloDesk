@@ -245,13 +245,13 @@ func BreakGlassMiddleware(store database.Store, auditMgr *audit.Manager, require
 
 			tenantID := GetEffectiveTenantID(r)
 			if tenantID == uuid.Nil {
-				ErrorResponse(w, http.StatusUnauthorized, "Tenant não identificado para acesso break-glass")
+				ErrorResponse(w, http.StatusBadRequest, "Escolha uma empresa no Painel Master.")
 				return
 			}
 
 			grant, err := store.GetActiveBreakGlassGrant(r.Context(), tenantID, claims.UserID, requiredScope)
 			if err != nil || grant == nil {
-				ErrorResponse(w, http.StatusForbidden, "Acesso negado: requer concessão break-glass ativa aprovada pelo administrador do tenant")
+				ErrorResponse(w, http.StatusForbidden, "Sem liberação ativa. Peça ao gerente desta empresa para liberar o suporte master.")
 				return
 			}
 

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Building2,
+  KeyRound,
   Users,
   Plus,
   Search,
@@ -16,7 +17,19 @@ import {
   Palette,
 } from 'lucide-react';
 import { api, TenantInfo, UserInfo } from '../../services/api';
-import { isPlatformProviderRole, normalizeRole } from '../../utils/roles';
+import { normalizeRole, roleLabel } from '../../utils/roles';
+import { accessState, readyManagers } from '../../utils/settings';
+import { slugify } from '../../utils/enrollment';
+import { ChangePassword } from '../auth/ChangePassword';
+import { ProvisionalPassword } from '../ProvisionalPassword';
+
+const ROLE_COLORS: Record<string, string> = {
+  PLATFORM_PROVIDER: 'bg-amber-500/10 text-amber-300 border-amber-500/30',
+  COMPANY_ADMIN: 'bg-blue-500/10 text-blue-300 border-blue-500/30',
+  CORPORATE_AUDITOR: 'bg-purple-500/10 text-purple-300 border-purple-500/30',
+  INTERNAL_IT_SUPPORT: 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30',
+  SUPPORT_AGENT: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
+};
 
 const PRESET_COLORS = ['#2563EB', '#10B981', '#8B5CF6', '#F59E0B', '#EF4444', '#06B6D4'];
 
@@ -42,7 +55,6 @@ export const SuperAdminDashboard: React.FC = () => {
     max_devices: 50,
     admin_name: '',
     admin_email: '',
-    admin_password: '',
   });
 
   // Modal de Usuário
@@ -51,9 +63,11 @@ export const SuperAdminDashboard: React.FC = () => {
     tenant_id: '',
     name: '',
     email: '',
-    password: '',
-    role: 'SUPPORT_AGENT',
+    role: 'COMPANY_ADMIN',
   });
+  const [provisional, setProvisional] = useState<{ name: string; email: string; password: string } | null>(null);
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -61,6 +75,7 @@ export const SuperAdminDashboard: React.FC = () => {
   // Carrega dados iniciais
   const loadData = async () => {
     setIsLoading(true);
+    setLoadError(null);
     try {
       const [tList, uList] = await Promise.all([
         api.listAdminTenants(),
@@ -69,7 +84,7 @@ export const SuperAdminDashboard: React.FC = () => {
       setTenants(tList);
       setUsers(uList);
     } catch (err: any) {
-      console.error('[SuperAdmin] Erro ao carregar dados:', err);
+      setLoadError(err.message);
     } finally {
       setIsLoading(false);
     }
@@ -92,13 +107,7 @@ export const SuperAdminDashboard: React.FC = () => {
 
   // Auto-gera slug a partir do nome
   const handleNameChange = (name: string) => {
-    const slug = name
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)+/g, '');
-    setTenantForm((prev) => ({ ...prev, name, slug }));
+    setTenantForm((prev) => ({ ...prev, name, slug: slugify(name) }));
   };
 
   // Salvar Nova Empresa
@@ -110,7 +119,10 @@ export const SuperAdminDashboard: React.FC = () => {
     setFormError(null);
 
     try {
-      await api.createAdminTenant(tenantForm);
+      const { admin_password } = await api.createAdminTenant(tenantForm);
+      if (admin_password) {
+        setProvisional({ name: tenantForm.admin_name.trim() || `Administrador ${tenantForm.name}`, email: tenantForm.admin_email, password: admin_password });
+      }
       setIsNewTenantOpen(false);
       setTenantForm({
         name: '',
@@ -120,7 +132,6 @@ export const SuperAdminDashboard: React.FC = () => {
         max_devices: 50,
         admin_name: '',
         admin_email: '',
-        admin_password: '',
       });
       await loadData();
     } catch (err: any) {
@@ -163,27 +174,14 @@ export const SuperAdminDashboard: React.FC = () => {
   // Salvar Novo Usuário
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userForm.name || !userForm.email || !userForm.password) return;
-
     setIsSubmitting(true);
     setFormError(null);
 
     try {
-      await api.createAdminUser({
-        tenant_id: userForm.tenant_id || undefined,
-        name: userForm.name.trim(),
-        email: userForm.email.trim(),
-        password: userForm.password,
-        role: userForm.role,
-      });
+      const created = await api.createAdminUser({ ...userForm, tenant_id: userForm.tenant_id || undefined });
+      setProvisional({ name: created.name, email: created.email, password: created.provisional_password });
       setIsNewUserOpen(false);
-      setUserForm({
-        tenant_id: '',
-        name: '',
-        email: '',
-        password: '',
-        role: 'SUPPORT_AGENT',
-      });
+      setUserForm({ tenant_id: '', name: '', email: '', role: 'COMPANY_ADMIN' });
       await loadData();
     } catch (err: any) {
       setFormError(err.message || 'Falha ao criar usuário.');
@@ -191,6 +189,24 @@ export const SuperAdminDashboard: React.FC = () => {
       setIsSubmitting(false);
     }
   };
+
+  const handleResetManager = async (manager: UserInfo) => {
+    if (!window.confirm(`Redefinir a senha de ${manager.name}? Quem estiver usando esta conta sai na hora, e a empresa verá isso na auditoria.`)) return;
+    setLoadError(null);
+    try {
+      const { provisional_password } = await api.resetManagerPassword(manager.id);
+      setProvisional({ name: manager.name, email: manager.email, password: provisional_password });
+      await loadData();
+    } catch (err: any) {
+      setLoadError(err.message);
+    }
+  };
+
+  // O servidor só aceita quando ninguém na empresa pode ajudar.
+  const canReset = (user: UserInfo) =>
+    normalizeRole(user.role) === 'COMPANY_ADMIN' &&
+    user.status !== 'BLOCKED' &&
+    readyManagers(users.filter((u) => u.tenant_id === user.tenant_id && u.id !== user.id)).length === 0;
 
   // Mapeamento de nome da empresa por ID
   const tenantMap = useMemo(() => {
@@ -213,12 +229,12 @@ export const SuperAdminDashboard: React.FC = () => {
       (u) =>
         u.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
         u.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        u.role.toLowerCase().includes(searchTerm.toLowerCase())
+        roleLabel(u.role).toLowerCase().includes(searchTerm.toLowerCase())
     );
   }, [users, searchTerm]);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col select-none">
+    <div className="h-screen overflow-y-auto bg-slate-950 text-slate-100 flex flex-col select-none">
       {/* Top Navbar Super-Admin */}
       <header className="bg-slate-900 border-b border-slate-800 sticky top-0 z-30 shadow-lg">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
@@ -287,6 +303,15 @@ export const SuperAdminDashboard: React.FC = () => {
 
             <button
               type="button"
+              onClick={() => setIsChangingPassword(true)}
+              className="text-xs text-slate-400 hover:text-slate-200 px-3 py-1.5 rounded-lg hover:bg-slate-800 transition flex items-center gap-1.5 border border-slate-800"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-blue-400" />
+              <span>Minha senha</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleLogout}
               className="text-xs text-rose-400 hover:text-rose-300 px-3 py-1.5 rounded-lg hover:bg-rose-500/10 transition flex items-center gap-1.5 border border-rose-500/20"
             >
@@ -299,6 +324,15 @@ export const SuperAdminDashboard: React.FC = () => {
 
       {/* Conteúdo Principal */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
+        {loadError && (
+          <div role="alert" className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-2xl flex items-center justify-between gap-3 text-xs text-amber-200">
+            <span>{loadError}</span>
+            <button type="button" onClick={loadData} className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 font-bold">
+              Tentar de novo
+            </button>
+          </div>
+        )}
+
         {/* Barra de Ações: Busca & Botão de Criação */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="relative w-full sm:w-80">
@@ -307,7 +341,7 @@ export const SuperAdminDashboard: React.FC = () => {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder={activeTab === 'tenants' ? 'Buscar empresa ou slug...' : 'Buscar nome, e-mail ou role...'}
+              placeholder={activeTab === 'tenants' ? 'Buscar empresa ou slug...' : 'Buscar nome, e-mail ou papel...'}
               className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-3 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500 transition"
             />
           </div>
@@ -498,27 +532,25 @@ export const SuperAdminDashboard: React.FC = () => {
                   <tr>
                     <th className="px-6 py-4">Nome</th>
                     <th className="px-6 py-4">E-mail</th>
-                    <th className="px-6 py-4">Papel (Role)</th>
+                    <th className="px-6 py-4">Papel</th>
                     <th className="px-6 py-4">Empresa Vinculada</th>
                     <th className="px-6 py-4">Status</th>
-                    <th className="px-6 py-4 text-right">Cadastrado em</th>
+                    <th className="px-6 py-4">Cadastrado em</th>
+                    <th className="px-6 py-4 text-right">Ações</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
                   {filteredUsers.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-6 py-12 text-center text-slate-500">
+                      <td colSpan={7} className="px-6 py-12 text-center text-slate-500">
                         {isLoading ? 'Carregando usuários...' : 'Nenhum usuário cadastrado ou encontrado.'}
                       </td>
                     </tr>
                   ) : (
                     filteredUsers.map((u) => {
-                      const normRole = normalizeRole(u.role);
-                      const isSuper = isPlatformProviderRole(u.role);
-                      const isAdmin = normRole === 'COMPANY_ADMIN';
-                      const isAuditor = normRole === 'CORPORATE_AUDITOR';
-                      const isInternalIT = normRole === 'INTERNAL_IT_SUPPORT';
-                      const tenantName = u.tenant_id ? tenantMap.get(u.tenant_id) || 'Escritório' : 'Global / Master';
+                      const role = normalizeRole(u.role);
+                      const state = accessState(u);
+                      const tenantName = role === 'PLATFORM_PROVIDER' ? 'Plataforma' : tenantMap.get(u.tenant_id ?? '') || '—';
 
                       return (
                         <tr key={u.id} className="hover:bg-slate-800/40 transition">
@@ -529,42 +561,27 @@ export const SuperAdminDashboard: React.FC = () => {
                             {u.email}
                           </td>
                           <td className="px-6 py-4">
-                            {isSuper && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/10 text-amber-300 border border-amber-500/30">
-                                PLATFORM_PROVIDER
-                              </span>
-                            )}
-                            {isAdmin && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/10 text-blue-300 border border-blue-500/30">
-                                COMPANY_ADMIN
-                              </span>
-                            )}
-                            {isAuditor && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/10 text-purple-300 border border-purple-500/30">
-                                CORPORATE_AUDITOR
-                              </span>
-                            )}
-                            {isInternalIT && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
-                                INTERNAL_IT_SUPPORT
-                              </span>
-                            )}
-                            {!isSuper && !isAdmin && !isAuditor && !isInternalIT && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
-                                SUPPORT_AGENT
-                              </span>
-                            )}
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${ROLE_COLORS[role] ?? ''}`}>{roleLabel(u.role)}</span>
                           </td>
                           <td className="px-6 py-4 text-slate-300 font-medium">
                             {tenantName}
                           </td>
                           <td className="px-6 py-4">
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                              Ativo
-                            </span>
+                            <span className={state === 'Ativo' ? 'text-emerald-400' : state === 'Bloqueado' ? 'text-rose-400' : 'text-amber-300'}>{state}</span>
                           </td>
-                          <td className="px-6 py-4 text-right text-slate-400">
-                            {u.created_at || '—'}
+                          <td className="px-6 py-4 text-slate-400">
+                            {u.created_at ? new Date(u.created_at).toLocaleDateString('pt-BR') : '—'}
+                          </td>
+                          <td className="px-6 py-4 text-right">
+                            {canReset(u) && (
+                              <button
+                                type="button"
+                                onClick={() => handleResetManager(u)}
+                                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+                              >
+                                Redefinir senha
+                              </button>
+                            )}
                           </td>
                         </tr>
                       );
@@ -732,20 +749,7 @@ export const SuperAdminDashboard: React.FC = () => {
                     />
                   </div>
                 </div>
-                <div>
-                  <label className="block text-slate-400 mb-0.5">Senha Provisória</label>
-                  <input
-                    type="password"
-                    id="create-tenant-admin-password"
-                    name="velodesk_tenant_admin_password"
-                    autoComplete="new-password"
-                    data-lpignore="true"
-                    value={tenantForm.admin_password}
-                    onChange={(e) => setTenantForm({ ...tenantForm, admin_password: e.target.value })}
-                    placeholder="••••••••••••"
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-slate-100"
-                  />
-                </div>
+                <p className="text-slate-400">A senha provisória do administrador aparece quando você salvar.</p>
               </div>
 
               <div className="pt-3 flex items-center justify-end gap-2">
@@ -933,7 +937,7 @@ export const SuperAdminDashboard: React.FC = () => {
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
                 <Users className="w-5 h-5 text-blue-500" />
-                Cadastrar Novo Usuário / Técnico
+                Novo gerente ou master
               </h2>
               <button
                 type="button"
@@ -954,23 +958,42 @@ export const SuperAdminDashboard: React.FC = () => {
             )}
 
             <form onSubmit={handleCreateUser} autoComplete="off" className="space-y-4 text-xs">
+              <p className="text-slate-400">
+                Aqui você cria outro master ou o primeiro gerente de uma empresa. O resto da equipe é criado pelo gerente, em Configurações.
+              </p>
+
               <div>
-                <label className="block font-semibold text-slate-300 mb-1">Empresa Vinculada</label>
+                <label htmlFor="new-user-role" className="block font-semibold text-slate-300 mb-1">Papel *</label>
                 <select
-                  id="new-user-tenant"
-                  name="velodesk_user_tenant"
-                  value={userForm.tenant_id}
-                  onChange={(e) => setUserForm({ ...userForm, tenant_id: e.target.value })}
+                  id="new-user-role"
+                  value={userForm.role}
+                  onChange={(e) => setUserForm({ ...userForm, role: e.target.value, tenant_id: '' })}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
                 >
-                  <option value="">Nenhuma (Super-Admin Global)</option>
-                  {tenants.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name} ({t.slug})
-                    </option>
-                  ))}
+                  <option value="COMPANY_ADMIN">Gerente de uma empresa</option>
+                  <option value="PLATFORM_PROVIDER">Master da plataforma</option>
                 </select>
               </div>
+
+              {userForm.role === 'COMPANY_ADMIN' && (
+                <div>
+                  <label htmlFor="new-user-tenant" className="block font-semibold text-slate-300 mb-1">Empresa *</label>
+                  <select
+                    id="new-user-tenant"
+                    required
+                    value={userForm.tenant_id}
+                    onChange={(e) => setUserForm({ ...userForm, tenant_id: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                  >
+                    <option value="">Escolha a empresa</option>
+                    {tenants.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="block font-semibold text-slate-300 mb-1">Nome Completo *</label>
@@ -1003,38 +1026,7 @@ export const SuperAdminDashboard: React.FC = () => {
                 />
               </div>
 
-              <div>
-                <label className="block font-semibold text-slate-300 mb-1">Senha Inicial (Argon2id) *</label>
-                <input
-                  type="password"
-                  required
-                  id="create-user-password"
-                  name="velodesk_user_account_password"
-                  autoComplete="new-password"
-                  data-lpignore="true"
-                  value={userForm.password}
-                  onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
-                  placeholder="••••••••••••"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 placeholder-slate-600"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-300 mb-1">Papel / Nível de Acesso (Role) *</label>
-                <select
-                  id="new-user-role"
-                  name="velodesk_user_role"
-                  value={userForm.role}
-                  onChange={(e) => setUserForm({ ...userForm, role: e.target.value })}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
-                >
-                  <option value="SUPPORT_AGENT">SUPPORT_AGENT (Atendimento a Clientes da Carteira)</option>
-                  <option value="INTERNAL_IT_SUPPORT">INTERNAL_IT_SUPPORT (Suporte TI Interno Corporativo)</option>
-                  <option value="CORPORATE_AUDITOR">CORPORATE_AUDITOR (Auditoria Somente Leitura)</option>
-                  <option value="COMPANY_ADMIN">COMPANY_ADMIN (Gerência da Empresa Contratante)</option>
-                  <option value="PLATFORM_PROVIDER">PLATFORM_PROVIDER (Provedor Master Global)</option>
-                </select>
-              </div>
+              <p className="text-slate-400">A senha provisória aparece quando você salvar.</p>
 
               <div className="pt-3 flex items-center justify-end gap-2">
                 <button
@@ -1059,6 +1051,8 @@ export const SuperAdminDashboard: React.FC = () => {
           </div>
         </div>
       )}
+      {isChangingPassword && <ChangePassword onDone={() => setIsChangingPassword(false)} onClose={() => setIsChangingPassword(false)} />}
+      {provisional && <ProvisionalPassword {...provisional} onClose={() => setProvisional(null)} />}
     </div>
   );
 };

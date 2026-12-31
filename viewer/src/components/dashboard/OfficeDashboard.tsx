@@ -29,6 +29,7 @@ const END_REASONS: Record<string, string> = {
   client_ended: 'O cliente encerrou o acesso.',
   peer_disconnected: 'O computador do cliente se desconectou.',
   agent_error: 'O computador do cliente não conseguiu transmitir a tela.',
+  access_revoked: 'O seu acesso foi encerrado: a sua senha, o seu papel ou a sua liberação mudou.',
 };
 
 interface OfficeDashboardProps {
@@ -49,6 +50,7 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
   const [tags, setTags] = useState<DeviceTag[]>([]);
   const [tickets, setTickets] = useState<HelpdeskTicket[]>([]);
   const [isLoadingDashboard, setIsLoadingDashboard] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Sessão WebRTC & Viewer Integrado
   const [sessionState, setSessionState] = useState<'idle' | 'connecting' | 'connected'>('idle');
@@ -70,36 +72,38 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
   const currentSessionIdRef = useRef<string | null>(null);
 
   // Carrega informações do usuário autenticado e tenant
-  useEffect(() => {
+  const loadUser = useCallback(() => {
     api
       .getMe()
       .then((res) => {
         setUser(res.user);
         if (res.tenant) {
           setTenant(res.tenant);
-        } else if (!tenant) {
+        } else {
           // Se for superadmin sem tenant fixo
-          setTenant({
-            id: 'global',
-            name: 'VeloDesk Global',
-            slug: 'global',
-            logo_url: '',
-            primary_color: '#2563EB',
-            max_devices: 1000,
-          });
+          setTenant(
+            (current) =>
+              current ?? {
+                id: 'global',
+                name: 'VeloDesk Global',
+                slug: 'global',
+                logo_url: '',
+                primary_color: '#2563EB',
+                max_devices: 1000,
+              }
+          );
         }
       })
-      .catch((err) => {
-        console.warn('[Dashboard] Erro ao carregar usuário atual:', err);
-        api.logout();
-        navigate('/login', { replace: true });
-      });
-  }, [navigate]);
+      .catch((err) => setLoadError(err.message));
+  }, []);
+
+  useEffect(loadUser, [loadUser]);
 
   // Carrega Dispositivos, Grupos e Tickets do Tenant
   const loadDashboardData = useCallback(async () => {
     if (!api.getToken()) return;
     setIsLoadingDashboard(true);
+    setLoadError(null);
     try {
       const [devs, grps, tgs, tcks] = await Promise.all([
         api.listDevices(),
@@ -111,8 +115,8 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
       setGroups(grps);
       setTags(tgs);
       setTickets(tcks);
-    } catch (err) {
-      console.error('[Dashboard] Erro ao carregar dados do tenant:', err);
+    } catch (err: any) {
+      setLoadError(err.message);
     } finally {
       setIsLoadingDashboard(false);
     }
@@ -391,7 +395,7 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
   const pendingTickets = tickets.filter((t) => t.status === 'PENDING').length;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col select-none">
+    <div className="h-screen overflow-y-auto bg-slate-950 text-slate-100 flex flex-col select-none">
       {tenant && (
         <TenantNavbar
           tenant={tenant}
@@ -413,6 +417,24 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
               className="text-rose-400 hover:text-rose-200 text-xs font-bold px-2 py-0.5"
             >
               ✕
+            </button>
+          </div>
+        </div>
+      )}
+
+      {loadError && (
+        <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 mt-4">
+          <div role="alert" className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-2xl flex items-center justify-between gap-3 text-xs text-amber-200">
+            <span>{loadError}</span>
+            <button
+              type="button"
+              onClick={() => {
+                loadUser();
+                loadDashboardData();
+              }}
+              className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 font-bold"
+            >
+              Tentar de novo
             </button>
           </div>
         </div>

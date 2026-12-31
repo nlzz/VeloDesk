@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Lock, Mail, ShieldAlert, Zap, Eye, EyeOff, Building2, ArrowRight } from 'lucide-react';
 import { api, UserInfo, TenantInfo } from '../../services/api';
 import { isPlatformProviderRole } from '../../utils/roles';
@@ -10,6 +10,7 @@ interface LoginPageProps {
 
 export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const navigate = useNavigate();
+  const sessionEnded = useLocation().state?.ended === true;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [slug, setSlug] = useState('');
@@ -45,12 +46,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 flex flex-col justify-center items-center p-4 relative overflow-hidden select-none">
+    <div className="h-screen overflow-y-auto overflow-x-hidden bg-slate-950 flex flex-col p-4 relative select-none">
       {/* Luz ambiente de fundo */}
       <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute bottom-1/4 right-1/4 w-80 h-80 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
 
-      <div className="w-full max-w-md bg-slate-900/90 backdrop-blur-xl border border-slate-800 rounded-3xl p-8 shadow-2xl shadow-cyan-950/20 relative z-10 space-y-6">
+      <div className="m-auto w-full max-w-md bg-slate-900/90 backdrop-blur-xl border border-slate-800 rounded-3xl p-8 shadow-2xl shadow-cyan-950/20 relative z-10 space-y-6">
         {/* Cabeçalho com Logo VeloDesk */}
         <div className="text-center space-y-3">
           <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-blue-600 to-cyan-500 mx-auto flex items-center justify-center text-white shadow-lg shadow-blue-500/30">
@@ -67,6 +68,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
             <p className="text-xs text-slate-400 mt-1">Acesso Remoto Seguro & Gestão Corporativa</p>
           </div>
         </div>
+
+        {sessionEnded && !errorMessage && (
+          <p role="status" className="p-3.5 bg-amber-500/10 border border-amber-500/30 rounded-2xl text-xs text-amber-200 leading-relaxed">
+            Sua sessão terminou. Isso acontece depois de 24 horas ou quando a sua senha ou o seu acesso muda. Entre de novo para continuar.
+          </p>
+        )}
 
         {/* Mensagem de Erro */}
         {errorMessage && (
@@ -186,8 +193,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
         {/* Rodapé de Segurança */}
         <div className="border-t border-slate-800/80 pt-4 text-center">
-          <p className="text-[11px] text-slate-500">
-            Protegido por Criptografia Argon2id & Sessão Criptografada JWT
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            Esqueceu a senha? Peça uma provisória a um gerente da sua empresa. Se você é o único gerente, fale com o suporte da plataforma.
           </p>
         </div>
       </div>

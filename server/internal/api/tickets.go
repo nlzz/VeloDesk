@@ -23,7 +23,7 @@ func NewTicketHandler(store database.Store, auditMgr *audit.Manager) *TicketHand
 func (h *TicketHandler) HandleTickets(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetEffectiveTenantID(r)
 	if tenantID == uuid.Nil {
-		ErrorResponse(w, http.StatusUnauthorized, "Tenant não identificado")
+		ErrorResponse(w, http.StatusBadRequest, "Tenant não identificado")
 		return
 	}
 	claims := getClaims(r)
@@ -225,7 +225,7 @@ func (h *TicketHandler) authorizeTicketAccess(r *http.Request, tenantID uuid.UUI
 func (h *TicketHandler) HandleTicketOperations(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetEffectiveTenantID(r)
 	if tenantID == uuid.Nil {
-		ErrorResponse(w, http.StatusUnauthorized, "Tenant não identificado")
+		ErrorResponse(w, http.StatusBadRequest, "Tenant não identificado")
 		return
 	}
 
