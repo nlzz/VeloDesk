@@ -49,6 +49,15 @@ pub struct RegisterAckMessage {
     pub turn_credentials: Option<TURNCredentialsResponse>,
     /// Mensagem de erro ou aviso (se houver)
     pub message: Option<String>,
+    /// A empresa usa o botão "Chamar o suporte"
+    #[serde(default)]
+    pub support_enabled: bool,
+}
+
+/// A empresa ligou ou desligou o botão "Chamar o suporte"
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SupportPolicyMessage {
+    pub enabled: bool,
 }
 
 /// Servidor ICE (STUN ou TURN)
@@ -160,6 +169,22 @@ pub struct AssistRequestMessage {
     pub r#type: String,
     /// ID da sessão
     pub session_id: String,
+}
+
+/// Pedido de ajuda do cliente, para a fila de chamados
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SupportRequestMessage {
+    /// Tipo fixo: "support_request"
+    pub r#type: String,
+    /// O que o cliente escreveu
+    pub description: String,
+}
+
+/// O servidor pôs o pedido na fila, ou diz por que não
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SupportAckMessage {
+    /// Motivo da recusa
+    pub error: Option<String>,
 }
 
 /// Resposta com o diagnóstico, ou o motivo de não haver um

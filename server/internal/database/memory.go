@@ -124,6 +124,7 @@ func (s *MemoryStore) UpdateTenant(ctx context.Context, tenant *Tenant) error {
 	if tenant.Status != "" {
 		existing.Status = tenant.Status
 	}
+	existing.SupportDisabled = tenant.SupportDisabled
 	existing.UpdatedAt = time.Now().UTC()
 	s.tenants[tenant.ID] = existing
 	*tenant = existing

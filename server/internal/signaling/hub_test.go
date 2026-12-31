@@ -22,7 +22,11 @@ import (
 func newTestHub(t *testing.T, cfg *config.Config) (*Hub, *database.Device, *auth.JWTClaims) {
 	t.Helper()
 	store := database.NewMemoryStore()
-	device := &database.Device{TenantID: uuid.New(), AgentID: "123-456-789", Hostname: "host-pc"}
+	tenant := &database.Tenant{Name: "Alfa", Slug: "alfa"}
+	if err := store.CreateTenant(context.Background(), tenant); err != nil {
+		t.Fatal(err)
+	}
+	device := &database.Device{TenantID: tenant.ID, AgentID: "123-456-789", Hostname: "host-pc"}
 	if err := store.CreateDevice(context.Background(), device); err != nil {
 		t.Fatal(err)
 	}
@@ -414,4 +418,114 @@ func TestNothingGoesToTheAssistantWithoutTheMasterOrARecord(t *testing.T) {
 	viewer = st.client(Identity{User: st.admin})
 	st.send(viewer, ConnectRequestMessage{Type: TypeConnectRequest, TargetID: "123-456-789", Code: "042042"})
 	st.nothingFor(st.agent, "o master chegou ao terminal sem registro na auditoria")
+}
+
+func TestTheTerminalAsksForSupport(t *testing.T) {
+	st := newSessionTest(t)
+	ask := func(text string) string {
+		st.Helper()
+		st.send(st.agent, SupportRequestMessage{Type: TypeSupportRequest, Description: text})
+		return next[SupportAckMessage](st, st.agent).Error
+	}
+	for _, bad := range []string{" \n ", strings.Repeat("á", maxSupportText+1)} {
+		if ask(bad) == "" {
+			t.Fatalf("aceitou um pedido de %d letras", len([]rune(bad)))
+		}
+	}
+	if reason := ask("  A impressora\nnão imprime "); reason != "" {
+		t.Fatalf("pedido recusado: %s", reason)
+	}
+	if ask("de novo") == "" {
+		t.Fatal("um terminal pode encher a fila")
+	}
+
+	// Quem não é terminal não abre chamado por aqui.
+	viewer := st.client(Identity{User: st.admin})
+	st.send(viewer, SupportRequestMessage{Type: TypeSupportRequest, Description: "falso"})
+	st.nothingFor(viewer, "um técnico pediu suporte pelo canal do terminal")
+
+	tickets, err := st.hub.store.ListTickets(context.Background(), st.device.TenantID)
+	if err != nil || len(tickets) != 1 {
+		t.Fatalf("esperava 1 chamado, obteve %d (%v)", len(tickets), err)
+	}
+	got := tickets[0]
+	if got.Subject != "A impressora não imprime" || got.RequesterName != "host-pc" || got.AgentID != "123-456-789" ||
+		got.DeviceID == nil || *got.DeviceID != st.device.ID || got.TerminalProfile != st.device.TerminalProfile || got.Status != database.TicketPending {
+		t.Fatalf("chamado errado: %+v", got)
+	}
+	if len(st.sessions()) != 0 {
+		t.Fatal("pedir suporte abriu um acesso")
+	}
+	events, _ := st.hub.store.ListAuditEvents(context.Background(), st.device.TenantID)
+	if len(events) != 1 || events[0].EventType != audit.EventTicketCreated {
+		t.Fatalf("auditoria: %+v", events)
+	}
+
+	// Resolvido o primeiro, o terminal pode pedir de novo.
+	if err := st.hub.store.UpdateTicketStatus(context.Background(), st.device.TenantID, got.ID, database.TicketResolved); err != nil {
+		t.Fatal(err)
+	}
+	if reason := ask("Outro problema"); reason != "" {
+		t.Fatalf("segundo pedido recusado: %s", reason)
+	}
+}
+
+func TestEachCompanyDecidesOnTheSupportButton(t *testing.T) {
+	st := newSessionTest(t)
+	ctx, tenant := context.Background(), st.device.TenantID
+	company := &database.ClientCompany{TenantID: tenant, Name: "Padaria", Slug: "padaria"}
+	if err := st.hub.store.CreateClientCompany(ctx, company); err != nil {
+		t.Fatal(err)
+	}
+	device := &database.Device{TenantID: tenant, AgentID: "987-654-321", Hostname: "caixa", TerminalProfile: database.TerminalProfileClientOnDemand, ClientCompanyID: &company.ID}
+	if err := st.hub.store.CreateDevice(ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	customer := st.client(Identity{Device: device})
+	register := func(c *Client) bool {
+		st.Helper()
+		st.send(c, RegisterMessage{Type: TypeRegister, Hostname: "pc"})
+		return next[RegisterAckMessage](st, c).SupportEnabled
+	}
+	set := func(id uuid.UUID, enabled bool) {
+		st.Helper()
+		if err := st.hub.SetSupportEnabled(ctx, tenant, id, enabled); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !register(customer) || !register(st.agent) {
+		t.Fatal("o botão deveria nascer ligado")
+	}
+
+	// Desligar uma empresa avisa os computadores dela, e só eles.
+	set(company.ID, false)
+	if msg := next[SupportPolicyMessage](st, customer); msg.Type != TypeSupportPolicy || msg.Enabled {
+		t.Fatalf("aviso errado: %+v", msg)
+	}
+	st.nothingFor(st.agent, "a opção de uma empresa chegou a outra")
+	st.send(customer, SupportRequestMessage{Type: TypeSupportRequest, Description: "ajuda"})
+	if next[SupportAckMessage](st, customer).Error == "" {
+		t.Fatal("aceitou pedido de empresa com o botão desligado")
+	}
+	if register(customer) || !register(st.agent) {
+		t.Fatal("a opção não valeu para quem conecta depois")
+	}
+
+	// uuid.Nil são os computadores internos.
+	set(uuid.Nil, false)
+	if next[SupportPolicyMessage](st, st.agent).Enabled {
+		t.Fatal("os computadores internos não foram avisados")
+	}
+	st.nothingFor(customer, "a opção dos internos chegou a uma empresa-cliente")
+	if tickets, _ := st.hub.store.ListTickets(ctx, tenant); len(tickets) != 0 {
+		t.Fatalf("%d chamados abertos com o botão desligado", len(tickets))
+	}
+
+	set(company.ID, true)
+	if !next[SupportPolicyMessage](st, customer).Enabled || !register(customer) || register(st.agent) {
+		t.Fatal("religar uma empresa mudou o que não devia")
+	}
+	if err := st.hub.SetSupportEnabled(ctx, tenant, uuid.New(), false); err == nil {
+		t.Fatal("aceitou uma empresa que não existe")
+	}
 }

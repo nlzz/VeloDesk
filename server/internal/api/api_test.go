@@ -159,6 +159,7 @@ func TestAPITicketsAndAuditTrail(t *testing.T) {
 	ticketReq := httptest.NewRequest(http.MethodPost, "/api/v1/tickets", bytes.NewReader(ticketBody))
 	ticketReq.Header.Set("Content-Type", "application/json")
 	ticketReq.Header.Set("X-Tenant-Slug", tenant.Slug)
+	ticketReq.Header.Set("Authorization", "Bearer "+token)
 	ticketRR := httptest.NewRecorder()
 	mux.ServeHTTP(ticketRR, ticketReq)
 

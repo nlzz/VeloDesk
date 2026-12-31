@@ -28,6 +28,7 @@ const (
 	EventSessionEnded         = "SESSION_ENDED"
 	EventFileTransfer         = "FILE_TRANSFER"
 	EventAssistantShared      = "ASSISTANT_SHARED"
+	EventSupportButton        = "SUPPORT_BUTTON_CHANGED"
 )
 
 // RecordEvent cria e persiste atomicamente o próximo elo da cadeia de auditoria do tenant,

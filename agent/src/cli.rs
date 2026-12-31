@@ -216,7 +216,7 @@ pub fn print_help() {
     println!("Opções de Execução Direta / Interativa:");
     println!("  --server, -s <URL>      URL WebSocket do servidor de sinalização (padrão: ws://127.0.0.1:8080/ws)");
     println!("  --enroll <TOKEN>        Cadastra este terminal com o token gerado no painel");
-    println!("  --fps <NUM>             Taxa de quadros por segundo alvo (padrão: 60)");
+    println!("  --fps <NUM>             Taxa de quadros por segundo alvo (padrão: 30)");
     println!("  --bitrate <NUM>         Taxa de bits alvo em bps (padrão: 4000000 = 4 Mbps)");
     println!(
         "  --desktop <NOME>        Desktop Win32 alvo (ex: winsta0\\default, winsta0\\winlogon)"

@@ -11,6 +11,7 @@ pub mod banner;
 pub mod consent;
 pub mod lockout;
 pub mod masking;
+pub mod webview;
 pub mod window;
 
 pub use amsi::{QuarantineManager, QuarantineScanResult};

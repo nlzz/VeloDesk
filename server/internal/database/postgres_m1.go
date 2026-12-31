@@ -50,11 +50,11 @@ func (p *PostgresStore) GetClientCompanyByID(ctx context.Context, tenantID, clie
 	var cc ClientCompany
 	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
 		query := `
-			SELECT id, tenant_id, name, slug, COALESCE(document_number, ''), default_consent_policy, status, created_at, updated_at
+			SELECT id, tenant_id, name, slug, COALESCE(document_number, ''), default_consent_policy, status, support_disabled, created_at, updated_at
 			FROM client_companies WHERE id = $1
 		`
 		return tx.QueryRowContext(ctx, query, clientCompanyID).Scan(
-			&cc.ID, &cc.TenantID, &cc.Name, &cc.Slug, &cc.DocumentNumber, &cc.DefaultConsentPolicy, &cc.Status, &cc.CreatedAt, &cc.UpdatedAt,
+			&cc.ID, &cc.TenantID, &cc.Name, &cc.Slug, &cc.DocumentNumber, &cc.DefaultConsentPolicy, &cc.Status, &cc.SupportDisabled, &cc.CreatedAt, &cc.UpdatedAt,
 		)
 	})
 	if err != nil {
@@ -74,12 +74,12 @@ func (p *PostgresStore) UpdateClientCompany(ctx context.Context, cc *ClientCompa
 	return p.WithTenantTx(ctx, cc.TenantID, func(tx *sql.Tx) error {
 		query := `
 			UPDATE client_companies
-			SET name = $2, slug = $3, document_number = $4, default_consent_policy = $5, status = $6, updated_at = $7
+			SET name = $2, slug = $3, document_number = $4, default_consent_policy = $5, status = $6, updated_at = $7, support_disabled = $8
 			WHERE id = $1
 		`
 		res, err := tx.ExecContext(ctx, query,
 			cc.ID, strings.TrimSpace(cc.Name), strings.ToLower(strings.TrimSpace(cc.Slug)),
-			cc.DocumentNumber, cc.DefaultConsentPolicy, strings.ToUpper(cc.Status), cc.UpdatedAt,
+			cc.DocumentNumber, cc.DefaultConsentPolicy, strings.ToUpper(cc.Status), cc.UpdatedAt, cc.SupportDisabled,
 		)
 		if err != nil {
 			return err
@@ -95,7 +95,7 @@ func (p *PostgresStore) ListClientCompanies(ctx context.Context, tenantID uuid.U
 	var list []ClientCompany
 	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
 		query := `
-			SELECT id, tenant_id, name, slug, COALESCE(document_number, ''), default_consent_policy, status, created_at, updated_at
+			SELECT id, tenant_id, name, slug, COALESCE(document_number, ''), default_consent_policy, status, support_disabled, created_at, updated_at
 			FROM client_companies ORDER BY name ASC
 		`
 		rows, err := tx.QueryContext(ctx, query)
@@ -105,7 +105,7 @@ func (p *PostgresStore) ListClientCompanies(ctx context.Context, tenantID uuid.U
 		defer rows.Close()
 		for rows.Next() {
 			var cc ClientCompany
-			if err := rows.Scan(&cc.ID, &cc.TenantID, &cc.Name, &cc.Slug, &cc.DocumentNumber, &cc.DefaultConsentPolicy, &cc.Status, &cc.CreatedAt, &cc.UpdatedAt); err != nil {
+			if err := rows.Scan(&cc.ID, &cc.TenantID, &cc.Name, &cc.Slug, &cc.DocumentNumber, &cc.DefaultConsentPolicy, &cc.Status, &cc.SupportDisabled, &cc.CreatedAt, &cc.UpdatedAt); err != nil {
 				return err
 			}
 			list = append(list, cc)

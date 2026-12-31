@@ -18,7 +18,7 @@ pub struct AgentConfig {
     pub server_url: String,
     /// Nome de host da máquina remota
     pub hostname: String,
-    /// Taxa de quadros por segundo alvo (padrão: 60)
+    /// Taxa de quadros por segundo alvo (padrão: 30)
     pub target_fps: u32,
     /// Taxa de bits alvo para o encoder H.264 em bps (padrão: 4_000_000 = 4 Mbps)
     pub target_bitrate: u32,
@@ -31,7 +31,7 @@ impl Default for AgentConfig {
         Self {
             server_url: DEFAULT_SERVER_URL.to_string(),
             hostname: get_system_hostname(),
-            target_fps: 60,
+            target_fps: 30,
             target_bitrate: 4_000_000,
             heartbeat_interval_secs: 15,
         }
@@ -83,7 +83,7 @@ mod tests {
     #[test]
     fn test_default_config() {
         let cfg = AgentConfig::default();
-        assert_eq!(cfg.target_fps, 60);
+        assert_eq!(cfg.target_fps, 30);
         assert_eq!(cfg.target_bitrate, 4_000_000);
         assert_eq!(cfg.heartbeat_interval_secs, 15);
     }

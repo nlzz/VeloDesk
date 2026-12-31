@@ -23,7 +23,7 @@ import {
   DeviceTag,
   HelpdeskTicket,
 } from '../../services/api';
-import { canViewAudit, isPlatformProviderRole } from '../../utils/roles';
+import { canViewAudit, isPlatformProviderRole, normalizeRole } from '../../utils/roles';
 
 const END_REASONS: Record<string, string> = {
   client_ended: 'O cliente encerrou o acesso.',
@@ -123,6 +123,21 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
       loadDashboardData();
     }
   }, [loadDashboardData]);
+
+  // Chamados e computadores online mudam sem ninguém clicar aqui.
+  useEffect(() => {
+    const timer = window.setInterval(async () => {
+      if (document.hidden || !api.getToken()) return;
+      try {
+        const [devs, tcks] = await Promise.all([api.listDevices(), api.listTickets()]);
+        setDevices(devs);
+        setTickets(tcks);
+      } catch (err) {
+        console.warn('[Dashboard] Fila não atualizada:', err);
+      }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // Inicializa clientes de Sinalização e WebRTC
   useEffect(() => {
@@ -425,6 +440,7 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
             onConnectToTicket={askForCode}
             onRefresh={loadDashboardData}
             currentTechName={user?.name || 'Técnico'}
+            canChooseCompanies={['COMPANY_ADMIN', 'PLATFORM_PROVIDER'].includes(normalizeRole(user?.role))}
           />
         )}
 

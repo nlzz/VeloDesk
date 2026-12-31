@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-{{NONCE}}'; script-src 'nonce-{{NONCE}}'; base-uri 'none'; form-action 'none'">
+<title>VeloDesk</title>
+<style nonce="{{NONCE}}">
+:root { --navy: #0f172a; --ink: #0f172a; --soft: #475569; --line: #e2e8f0; --blue: #2563eb; --pale: #eff6ff; --red: #dc2626 }
+* { box-sizing: border-box; margin: 0 }
+html, body { height: 100% }
+body { display: flex; flex-direction: column; background: #fff; color: var(--ink); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", sans-serif; overflow: hidden; user-select: none; cursor: default }
+[hidden] { display: none !important }
+svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none }
+
+header { background: var(--navy); color: #fff; display: flex; align-items: center; gap: 12px; padding: 16px 20px 18px }
+.mark { width: 40px; height: 40px; border-radius: 11px; background: var(--blue); display: grid; place-items: center }
+.name { font-size: 18px; font-weight: 600; line-height: 1.2; letter-spacing: -.01em }
+.name + div { font-size: 12px; color: #94a3b8 }
+.status { margin-left: auto; display: flex; align-items: center; gap: 7px; font-size: 12px; color: #cbd5e1 }
+.status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #f59e0b }
+.online .status::before { background: #22c55e }
+
+main { flex: 1; display: flex; flex-direction: column; padding: 24px 24px 0; text-align: center }
+.badge { width: 72px; height: 72px; margin: 4px auto 14px; border-radius: 50%; background: var(--pale); color: var(--blue); display: grid; place-items: center; font-size: 24px; font-weight: 600 }
+h1 { font-size: 20px; font-weight: 600; line-height: 1.3; letter-spacing: -.01em }
+main p { color: var(--soft); margin-top: 6px }
+.space { flex: 1 }
+
+.code { display: flex; justify-content: center; gap: 7px; margin: 22px 0 14px; user-select: text }
+.code span { width: 44px; height: 58px; border-radius: 10px; background: var(--pale); color: #1d4ed8; font-size: 32px; font-weight: 600; display: grid; place-items: center; font-variant-numeric: tabular-nums }
+.code span:nth-child(4) { margin-left: 12px }
+time { font-variant-numeric: tabular-nums; color: var(--ink); font-weight: 600 }
+
+button { width: 100%; height: 46px; border-radius: 10px; border: 1px solid transparent; font: inherit; font-size: 15px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 9px; margin-top: 10px; transition: background .12s }
+button:focus-visible, textarea:focus-visible { outline: 3px solid #93c5fd; outline-offset: 1px }
+.primary { background: var(--blue); color: #fff }
+.primary:hover { background: #1d4ed8 }
+.second { background: #fff; color: #1d4ed8; border-color: #bfdbfe }
+.second:hover { background: var(--pale) }
+.quiet { background: #f1f5f9; color: #334155 }
+.quiet:hover { background: #e2e8f0 }
+.stop { background: var(--red); color: #fff }
+.stop:hover { background: #b91c1c }
+
+label { display: block; text-align: left; font-weight: 600; margin: 18px 0 6px }
+textarea { width: 100%; height: 92px; resize: none; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 12px; font: inherit; color: var(--ink); user-select: text; cursor: text }
+.hint { display: flex; justify-content: space-between; font-size: 12px; color: #64748b; margin-top: 6px; text-align: left }
+.note { background: #fef3c7; color: #78350f; border-radius: 10px; padding: 9px 12px; font-size: 13px; margin-top: 12px }
+.note.ok { background: #dcfce7; color: #14532d }
+
+footer { display: flex; justify-content: space-between; border-top: 1px solid var(--line); margin-top: 18px; padding: 11px 24px 13px; font-size: 12px; color: #64748b }
+footer b { color: var(--ink); font-weight: 600; user-select: text; font-variant-numeric: tabular-nums }
+</style>
+</head>
+<body>
+<header>
+  <div class="mark"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.500-3.200 8-8 9-4.800-1-8-4.500-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg></div>
+  <div><div class="name">VeloDesk</div><div>Suporte remoto</div></div>
+  <div class="status" id="status" role="status">Conectando</div>
+</header>
+
+<main id="closed">
+  <div class="badge"><svg width="34" height="34" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14v-3a8 8 0 0 1 16 0v3"/><path d="M4 14a2 2 0 0 1 2-2h1v6H6a2 2 0 0 1-2-2zM20 14a2 2 0 0 0-2-2h-1v6h1a2 2 0 0 0 2-2z"/><path d="M19 17.500c0 2-2.500 3-5 3"/></svg></div>
+  <h1>Precisa de ajuda?</h1>
+  <p id="intro"></p>
+  <div class="note" id="note" role="status" hidden></div>
+  <div class="space"></div>
+  <button class="primary" id="allow"><svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.500-3.200 8-8 9-4.800-1-8-4.500-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>Permitir acesso</button>
+  <button class="second" id="help">Chamar o suporte</button>
+</main>
+
+<main id="ask" hidden>
+  <h1>Chamar o suporte</h1>
+  <p>O pedido entra na fila de atendimento. Isso não libera o acesso ao computador.</p>
+  <label for="text">O que está acontecendo?</label>
+  <textarea id="text" maxlength="200" aria-describedby="hint" placeholder="Ex.: a impressora não imprime desde hoje cedo"></textarea>
+  <div class="hint" id="hint"><span>Não escreva senhas aqui.</span><span id="left">200</span></div>
+  <div class="space"></div>
+  <button class="primary" id="send">Enviar pedido</button>
+  <button class="quiet" id="back">Voltar</button>
+</main>
+
+<main id="waiting" hidden>
+  <h1>Informe este código ao técnico</h1>
+  <p>Só passe o código a quem você chamou.</p>
+  <div class="code" id="code" role="img"></div>
+  <p>Vale para um atendimento, por mais <time id="expires"></time></p>
+  <div class="space"></div>
+  <button class="quiet" id="cancel">Cancelar</button>
+</main>
+
+<main id="active" hidden>
+  <div class="badge" id="initials" aria-hidden="true"></div>
+  <h1 id="operator"></h1>
+  <p>Está vendo e controlando este computador há <time id="since"></time></p>
+  <div class="note" id="shared" role="status" hidden>A tela e um diagnóstico foram enviados ao Claude, IA da Anthropic.</div>
+  <div class="space"></div>
+  <button class="stop" id="end">Encerrar acesso</button>
+</main>
+
+<footer><span id="label">ID deste computador</span><b id="id"></b></footer>
+
+<script nonce="{{NONCE}}">
+const $ = (id) => document.getElementById(id);
+const host = window.chrome.webview;
+let asking = false, state = null;
+
+// Só textContent: nada que venha do servidor vira HTML.
+const put = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+const views = ['closed', 'ask', 'waiting', 'active'];
+
+function render() {
+  asking = asking && state.can_ask;
+  const view = state.access === 'closed' && asking ? 'ask' : state.access;
+  for (const v of views) $(v).hidden = v !== view;
+  document.body.classList.toggle('online', state.id !== '');
+  put('status', state.id ? 'Conectado' : 'Sem conexão');
+  put('label', state.id ? 'ID deste computador' : state.connection);
+  put('id', state.id);
+
+  const sent = state.support === 'sent', sending = state.support === 'sending';
+  const note = sent ? 'Pedido enviado. Deixe esta janela aberta e aguarde o contato do suporte.'
+    : sending ? 'Enviando o pedido...' : state.reason;
+  put('note', note);
+  $('note').hidden = !note;
+  $('note').className = sent ? 'note ok' : 'note';
+  $('help').hidden = sent || sending || !state.can_ask;
+  put('intro', (state.can_ask ? 'Chame o suporte ou, se o técnico já estiver com você, permita o acesso.' : 'Se o técnico já estiver com você, permita o acesso.') + ' Ninguém entra sem a sua permissão.');
+
+  if (view === 'waiting' && $('code').dataset.code !== state.code) {
+    $('code').dataset.code = state.code;
+    $('code').ariaLabel = [...state.code].join(' ');
+    $('code').replaceChildren(...[...state.code].map((n) => Object.assign(document.createElement('span'), { textContent: n })));
+  }
+  put('expires', state.time);
+  put('since', state.time);
+  put('operator', state.operator);
+  put('initials', state.operator.split(/\s+/).filter(Boolean).map((w) => w[0]).filter((_, i, all) => i === 0 || i === all.length - 1).join('').toUpperCase());
+  $('shared').hidden = !state.shared;
+}
+
+function ask(open) {
+  asking = open;
+  render();
+  $(open ? 'text' : 'help').focus();
+}
+
+$('allow').onclick = () => host.postMessage({ do: 'allow' });
+$('cancel').onclick = $('end').onclick = () => host.postMessage({ do: 'close' });
+$('help').onclick = () => ask(true);
+$('back').onclick = () => ask(false);
+$('text').oninput = () => put('left', String(200 - $('text').value.length));
+$('send').onclick = () => {
+  const text = $('text').value.trim();
+  if (!text) return $('text').focus();
+  host.postMessage({ do: 'support', text });
+  $('text').value = '';
+  put('left', '200');
+  asking = false;
+};
+
+host.addEventListener('message', (e) => { state = e.data; render(); });
+host.postMessage({ do: 'ready' });
+</script>
+</body>
+</html>

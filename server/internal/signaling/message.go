@@ -21,6 +21,9 @@ const (
 	TypeDisconnect         = "disconnect"
 	TypeAssistRequest      = "assist_request"
 	TypeAssistReport       = "assist_report"
+	TypeSupportRequest     = "support_request"
+	TypeSupportAck         = "support_ack"
+	TypeSupportPolicy      = "support_policy"
 	TypePing               = "ping"
 	TypePong               = "pong"
 )
@@ -45,6 +48,7 @@ type RegisterAckMessage struct {
 	Credential      string                        `json:"credential,omitempty"` // só na resposta ao cadastro
 	TURNCredentials *auth.TURNCredentialsResponse `json:"turn_credentials,omitempty"`
 	Message         string                        `json:"message,omitempty"`
+	SupportEnabled  bool                          `json:"support_enabled,omitempty"` // mostrar o botão "Chamar o suporte"
 }
 
 // ConnectRequestMessage enviada pelo Operador (Viewer) para iniciar sessão com um agente
@@ -123,6 +127,24 @@ type AssistReportMessage struct {
 	SessionID string `json:"session_id"`
 	Report    string `json:"report,omitempty"`
 	Error     string `json:"error,omitempty"`
+}
+
+// SupportRequestMessage é o pedido de ajuda que o cliente escreveu no terminal
+type SupportRequestMessage struct {
+	Type        string `json:"type"`
+	Description string `json:"description"`
+}
+
+// SupportAckMessage confirma que o pedido entrou na fila, ou diz por que não entrou
+type SupportAckMessage struct {
+	Type  string `json:"type"`
+	Error string `json:"error,omitempty"`
+}
+
+// SupportPolicyMessage avisa o terminal conectado de que a empresa ligou ou desligou o botão
+type SupportPolicyMessage struct {
+	Type    string `json:"type"`
+	Enabled bool   `json:"enabled"`
 }
 
 // HeartbeatMessage para manter conexão viva através de proxies e firewalls

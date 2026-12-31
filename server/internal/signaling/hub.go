@@ -138,6 +138,9 @@ func (h *Hub) HandleMessage(c *Client, raw []byte) {
 	case TypeAssistReport:
 		h.forwardToPeer(c, raw, TypeAssistReport)
 
+	case TypeSupportRequest:
+		h.handleSupportRequest(c, raw)
+
 	case TypeDisconnect:
 		h.handleDisconnect(c, raw)
 
@@ -211,6 +214,7 @@ func (h *Hub) handleRegister(c *Client, raw []byte) {
 		AgentID:         c.ID,
 		Credential:      credential,
 		TURNCredentials: turnCreds,
+		SupportEnabled:  h.supportEnabled(c.Device),
 	})
 
 	log.Printf("[Signaling] Agente registrado: ID=%s, Host=%s, Versão=%s", c.ID, c.Device.Hostname, msg.Version)

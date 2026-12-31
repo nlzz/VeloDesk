@@ -4,7 +4,7 @@ use crate::config::AgentConfig;
 use crate::helpdesk::diagnose;
 use crate::identity::{self, Authentication, DeviceIdentity};
 use crate::input::{DefaultInputInjector, InputInjector};
-use crate::privacy::ConsentGate;
+use crate::privacy::consent::{ConsentGate, Support};
 use crate::protocol::signaling::*;
 use crate::webrtc_session::WebRtcSession;
 use futures_util::{SinkExt, StreamExt};
@@ -192,6 +192,17 @@ impl SignalingClient {
                     }
                 }
 
+                // O cliente pediu ajuda
+                _ = self.gate.support_asked.notified() => {
+                    if let Support::Sending(description) = self.gate.support() {
+                        let request = SupportRequestMessage {
+                            r#type: "support_request".to_string(),
+                            description,
+                        };
+                        write.send(Message::Text(serde_json::to_string(&request)?.into())).await?;
+                    }
+                }
+
                 // Recepção de mensagens do servidor
                 Some(msg_res) = read.next() => {
                     match msg_res {
@@ -260,8 +271,10 @@ impl SignalingClient {
                         "[Signaling] Agente autenticado e registrado com sucesso! ID: {}",
                         ack.agent_id
                     );
-                    self.gate
-                        .set_connection(format!("ID deste computador: {}", ack.agent_id));
+                    self.gate.set_online(ack.agent_id);
+                    self.gate.set_support_enabled(ack.support_enabled);
+                    // A conexão pode ter caído entre o pedido e a resposta.
+                    self.gate.support_asked.notify_one();
                     if let Some(credential) = ack.credential {
                         self.store_credential(credential);
                     }
@@ -360,6 +373,16 @@ impl SignalingClient {
                         }
                     }));
                 }
+            }
+
+            "support_ack" => {
+                let ack: SupportAckMessage = serde_json::from_str(raw)?;
+                self.gate.support_answered(ack.error);
+            }
+
+            "support_policy" => {
+                let policy: SupportPolicyMessage = serde_json::from_str(raw)?;
+                self.gate.set_support_enabled(policy.enabled);
             }
 
             "pong" => {
@@ -512,6 +535,52 @@ mod tests {
             Access::Active { shared: false, .. }
         ));
         assert!(sent.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_support_request_made_offline_is_sent_and_answered() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = AgentConfig {
+            server_url: format!("ws://{}/ws", listener.local_addr().unwrap()),
+            ..Default::default()
+        };
+        let gate: Arc<ConsentGate> = Arc::default();
+        gate.ask_support("Impressora \"A\"".into());
+        let auth = Authentication::Credential("id.segredo".into());
+        let mut client = SignalingClient::new(config, auth, PathBuf::new(), Arc::clone(&gate));
+        let running = tokio::spawn(async move { client.run().await });
+
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let ack = r#"{"type":"register_ack","status":"ok","agent_id":"111-222-333","support_enabled":true}"#;
+        ws.send(Message::Text(ack.into())).await.unwrap();
+        let request = loop {
+            let message = ws.next().await.unwrap().unwrap();
+            if message.to_text().unwrap().contains("support_request") {
+                break message;
+            }
+        };
+        let request: serde_json::Value = serde_json::from_str(request.to_text().unwrap()).unwrap();
+        assert_eq!(request["description"], "Impressora \"A\"");
+        ws.send(Message::Text(r#"{"type":"support_ack"}"#.into()))
+            .await
+            .unwrap();
+        while gate.support() != Support::Sent {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(gate.agent_id(), "111-222-333");
+        assert!(gate.support_enabled(), "o servidor liberou o botão");
+
+        // A empresa desligou o botão com o programa aberto.
+        ws.send(Message::Text(
+            r#"{"type":"support_policy","enabled":false}"#.into(),
+        ))
+        .await
+        .unwrap();
+        while gate.support_enabled() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        running.abort();
     }
 
     #[tokio::test]

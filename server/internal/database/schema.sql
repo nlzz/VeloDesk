@@ -270,6 +270,10 @@ ALTER TABLE sessions ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES 
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS tech_name VARCHAR(255) DEFAULT '';
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS secret_hash VARCHAR(64) NOT NULL DEFAULT '';
 
+-- Empresas com canal próprio de suporte escondem o botão do terminal; em tenants, vale para os internos.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS support_disabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE client_companies ADD COLUMN IF NOT EXISTS support_disabled BOOLEAN NOT NULL DEFAULT FALSE;
+
 -- Papel assumido por WithTenantTx. A conexão em si (dona do schema) precisa ser superusuário ou
 -- BYPASSRLS, porque as queries globais em postgres.go (login por e-mail, contagens) cruzam tenants.
 DO $$

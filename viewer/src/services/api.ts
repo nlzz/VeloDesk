@@ -51,6 +51,13 @@ export interface ClientCompany {
   name: string;
 }
 
+/** Botão "Chamar o suporte" de uma empresa; sem nome, são os computadores internos. */
+export interface SupportButton {
+  client_company_id: string;
+  name?: string;
+  enabled: boolean;
+}
+
 export interface RemoteDevice {
   id: string;
   tenant_id: string;
@@ -316,6 +323,14 @@ class ApiService {
       method: 'POST',
       body: JSON.stringify({ name, slug }),
     });
+  }
+
+  public async listSupportButtons(): Promise<SupportButton[]> {
+    return this.request<SupportButton[]>('/api/v1/support-button');
+  }
+
+  public async setSupportButton(button: SupportButton): Promise<void> {
+    await this.request('/api/v1/support-button', { method: 'PUT', body: JSON.stringify(button) });
   }
 
   /** Sem empresa-cliente, o computador é cadastrado como interno do próprio tenant. */

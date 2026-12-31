@@ -82,6 +82,7 @@ func SetupRouter(
 
 	mux.Handle("/api/v1/client-companies", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(portfolioHandler.HandleClientCompanies))))))
 	mux.Handle("/api/v1/client-companies/", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(portfolioHandler.HandleClientCompanyByID))))))
+	mux.Handle("/api/v1/support-button", tenantMiddleware(authMiddleware(companyAdminOrBreakGlass(bgSupport(handleSupportButton(store, sigHub, auditMgr))))))
 	mux.Handle("/api/v1/portfolios", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(portfolioHandler.HandlePortfolios))))))
 	mux.Handle("/api/v1/portfolios/", tenantMiddleware(authMiddleware(companyAdminOrBreakGlass(bgSupport(http.HandlerFunc(portfolioHandler.HandlePortfolioByID))))))
 
@@ -93,20 +94,8 @@ func SetupRouter(
 	mux.Handle("/api/v1/groups", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(deviceHandler.HandleGroups))))))
 	mux.Handle("/api/v1/tags", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(deviceHandler.HandleTags))))))
 
-	// 5. Chamados e Chat Helpdesk (GET exige JWT; POST valida device/tenant; /:id exige JWT ou ticket_token)
-	mux.HandleFunc("/api/v1/tickets", func(w http.ResponseWriter, r *http.Request) {
-		tenantMiddleware(optionalAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet {
-				authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(ticketHandler.HandleTickets)))).ServeHTTP(w, r)
-				return
-			}
-			if getClaims(r) != nil && isPlatformProviderRole(getClaims(r).Role) {
-				bgSupport(http.HandlerFunc(ticketHandler.HandleTickets)).ServeHTTP(w, r)
-				return
-			}
-			ticketHandler.HandleTickets(w, r)
-		}))).ServeHTTP(w, r)
-	})
+	// 5. Chamados e Chat Helpdesk (exigem JWT; /:id aceita ticket_token). O cliente pede suporte pelo /ws do terminal.
+	mux.Handle("/api/v1/tickets", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(ticketHandler.HandleTickets))))))
 
 	mux.HandleFunc("/api/v1/tickets/", func(w http.ResponseWriter, r *http.Request) {
 		tenantMiddleware(optionalAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

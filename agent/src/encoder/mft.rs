@@ -33,6 +33,8 @@ impl MftEncoder {
             let rate_control = eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32;
             for (property, value) in [
                 (CODECAPI_AVLowLatencyMode, VARIANT::from(true)),
+                // Sem limite, o Windows usa uma thread por núcleo e gasta quase o dobro de CPU por imagem.
+                (CODECAPI_AVEncNumWorkerThreads, VARIANT::from(2u32)),
                 (
                     CODECAPI_AVEncCommonRateControlMode,
                     VARIANT::from(rate_control),
@@ -170,6 +172,9 @@ mod tests {
             let time = Duration::from_millis(33 * n as u64);
             let image = frame(|i| ((i + n * 5) % 200) as u8);
             let units = units(&encoder.encode(&image, time, requested).unwrap());
+            // Cada thread do codificador gera uma fatia da imagem.
+            let slices = units.iter().filter(|t| [1, 5].contains(*t)).count();
+            assert!(slices <= 2, "{n}: {slices} fatias");
             if requested {
                 assert!(
                     [7, 8, 5].iter().all(|t| units.contains(t)),

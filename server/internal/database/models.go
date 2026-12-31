@@ -156,6 +156,8 @@ type Tenant struct {
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 	DeviceCount  int       `json:"device_count,omitempty"`
+	// SupportDisabled esconde o botão "Chamar o suporte" dos computadores internos
+	SupportDisabled bool `json:"-"`
 }
 
 // ClientCompany representa uma empresa-cliente final atendida por um Tenant.
@@ -167,6 +169,7 @@ type ClientCompany struct {
 	DocumentNumber       string    `json:"document_number,omitempty"`
 	DefaultConsentPolicy string    `json:"default_consent_policy"` // CODE_ONLY, SWITCH_ONLY, SWITCH_AND_CODE
 	Status               string    `json:"status"`                 // ACTIVE, SUSPENDED
+	SupportDisabled      bool      `json:"-"`                      // esconde o botão "Chamar o suporte"
 	CreatedAt            time.Time `json:"created_at"`
 	UpdatedAt            time.Time `json:"updated_at"`
 }

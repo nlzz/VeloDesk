@@ -43,7 +43,7 @@ impl Default for ServiceConfig {
             auth_token_sha256: String::new(),
             unattended_enabled: true,
             auto_start: true,
-            target_fps: 60,
+            target_fps: 30,
             target_bitrate: 4_000_000,
         }
     }

@@ -1,14 +1,17 @@
 //! Moldura em volta da tela e aviso no topo, visíveis durante todo o atendimento.
 
-use super::window::{control, end_access, scaled};
+use super::window::{control, end_access, scaled, NAVY};
 use std::cell::Cell;
 use windows::core::{w, Result};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const BLUE: COLORREF = COLORREF(0x00EB_6325); // BGR
-                                              // Medidas a 96 DPI
+const RED: COLORREF = COLORREF(0x0026_26DC);
+const WHITE: COLORREF = COLORREF(0x00FF_FFFF);
+// Medidas a 96 DPI
 const BORDER: i32 = 4;
 const WIDTH: i32 = 560;
 const HEIGHT: i32 = 36;
@@ -45,10 +48,13 @@ impl Banner {
             // A moldura deixa o mouse passar para o que está embaixo.
             let frame = popup(WS_EX_LAYERED | WS_EX_TRANSPARENT)?;
             SetLayeredWindowAttributes(frame, COLORREF(0), 255, LWA_ALPHA)?;
+            // Só o cliente vê a moldura; o Windows 10 anterior a 2020 não sabe escondê-la do técnico.
+            let _ = SetWindowDisplayAffinity(frame, WDA_EXCLUDEFROMCAPTURE);
             let bar = popup(WINDOW_EX_STYLE::default())?;
             // SS_NOPREFIX (0x80), SS_CENTERIMAGE (0x200) e SS_ENDELLIPSIS (0x4000).
             let text = control(bar, w!("STATIC"), 0x4280, [14, 4, 410, 28], 0, 14)?;
-            let end = control(bar, w!("BUTTON"), 0, [436, 5, 116, 26], END_ID, 13)?;
+            let style = BS_OWNERDRAW as u32;
+            let end = control(bar, w!("BUTTON"), style, [428, 4, 128, 28], END_ID, 13)?;
             SetWindowTextW(end, w!("Encerrar acesso"))?;
             Ok(Self {
                 frame,
@@ -102,10 +108,31 @@ unsafe extern "system" fn window_proc(
         WM_CLOSE => {} // o aviso só some com o fim do atendimento
         WM_CTLCOLORSTATIC => {
             let dc = HDC(wparam.0 as *mut _);
-            SetTextColor(dc, COLORREF(0x00FF_FFFF));
-            SetBkColor(dc, BLUE);
-            SetDCBrushColor(dc, BLUE);
+            SetTextColor(dc, WHITE);
+            SetBkColor(dc, NAVY);
+            SetDCBrushColor(dc, NAVY);
             return LRESULT(GetStockObject(DC_BRUSH).0 as isize);
+        }
+        // O fundo da barra é azul-marinho; a classe, da moldura, é azul.
+        WM_ERASEBKGND if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 == 0 => {
+            let (dc, mut area) = (HDC(wparam.0 as *mut _), RECT::default());
+            let _ = GetClientRect(hwnd, &mut area);
+            SetDCBrushColor(dc, NAVY);
+            FillRect(dc, &area, HBRUSH(GetStockObject(DC_BRUSH).0));
+            return LRESULT(1);
+        }
+        WM_DRAWITEM => {
+            // SAFETY: o Windows garante a estrutura enquanto a mensagem é tratada.
+            let item = &mut *(lparam.0 as *mut DRAWITEMSTRUCT);
+            SetDCBrushColor(item.hDC, RED);
+            FillRect(item.hDC, &item.rcItem, HBRUSH(GetStockObject(DC_BRUSH).0));
+            SetTextColor(item.hDC, WHITE);
+            SetBkMode(item.hDC, TRANSPARENT);
+            let mut text = [0; 32];
+            let length = GetWindowTextW(item.hwndItem, &mut text) as usize;
+            let format = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+            DrawTextW(item.hDC, &mut text[..length], &mut item.rcItem, format);
+            return LRESULT(1);
         }
         _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
@@ -115,6 +142,7 @@ unsafe extern "system" fn window_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::ScreenCapturer;
 
     #[test]
     fn they_stay_on_top_during_the_session_and_only_then() {
@@ -155,5 +183,35 @@ mod tests {
 
         banner.update(false);
         assert_eq!(visible(), [false, false]);
+    }
+
+    #[test]
+    fn the_technician_does_not_see_the_frame() {
+        // Sem monitor (servidor de integração), não há o que capturar.
+        let Ok(mut capturer) = ScreenCapturer::new() else {
+            return;
+        };
+        let banner = Banner::create().unwrap();
+        banner.update(true);
+        for _ in 0..10 {
+            let mut msg = MSG::default();
+            // SAFETY: mensagens desta thread.
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe { DispatchMessageW(&msg) };
+            }
+            let _ = capturer.capture(100);
+        }
+        let frame = capturer.frame();
+        let (width, height) = (frame.width as usize, frame.height as usize);
+        let colors = &frame.data[width * height..];
+        // O azul da moldura, na cor do vídeo, na borda esquerda da imagem.
+        let blue = |row: &&[u8]| row[0].abs_diff(194) < 4 && row[1].abs_diff(95) < 4;
+        let seen = colors.chunks(width).filter(blue).count();
+        assert!(
+            seen < height / 4,
+            "moldura em {seen} de {} linhas",
+            height / 2
+        );
+        banner.update(false);
     }
 }

@@ -231,14 +231,18 @@ func TestM1RBACStrictIsolationAndBreakGlass(t *testing.T) {
 	}
 
 	// Ticket cross-tenant device attachment deve ser bloqueado e ticket_token deve validar acesso sem JWT
-	badTicketRR := req(http.MethodPost, "/api/v1/tickets", "", map[string]interface{}{
+	if rr := req(http.MethodPost, "/api/v1/tickets", "", map[string]string{"subject": "Spam", "requester_name": "X"}, map[string]string{"X-Tenant-Slug": tenant.Slug}); rr.Code != http.StatusUnauthorized {
+		t.Errorf("chamado sem login: esperava 401, obteve %d", rr.Code)
+	}
+	_, adminBTok := mkUser(tenantB.ID, "admin@beta.com", database.RoleCompanyAdmin)
+	badTicketRR := req(http.MethodPost, "/api/v1/tickets", adminBTok, map[string]interface{}{
 		"subject": "Tentativa", "requester_name": "X", "device_id": devXYZ.ID.String(),
 	}, map[string]string{"X-Tenant-Slug": tenantB.Slug})
 	if badTicketRR.Code != http.StatusForbidden {
 		t.Errorf("Cross-tenant device attachment em ticket: esperava 403, obteve %d", badTicketRR.Code)
 	}
 
-	okTicketRR := req(http.MethodPost, "/api/v1/tickets", "", map[string]interface{}{
+	okTicketRR := req(http.MethodPost, "/api/v1/tickets", adminTok, map[string]interface{}{
 		"subject": "Ajuda XYZ", "requester_name": "Cliente XYZ", "device_id": devXYZ.ID.String(),
 	}, map[string]string{"X-Tenant-Slug": tenant.Slug})
 	if okTicketRR.Code != http.StatusCreated {

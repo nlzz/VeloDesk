@@ -85,6 +85,7 @@ func (s *MemoryStore) UpdateClientCompany(ctx context.Context, cc *ClientCompany
 	if cc.Status != "" {
 		existing.Status = strings.ToUpper(cc.Status)
 	}
+	existing.SupportDisabled = cc.SupportDisabled
 	existing.UpdatedAt = time.Now().UTC()
 	s.clientCompanies[cc.ID] = existing
 	*cc = existing

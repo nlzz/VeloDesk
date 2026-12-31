@@ -102,10 +102,10 @@ func (p *PostgresStore) CreateTenant(ctx context.Context, tenant *Tenant) error 
 }
 
 func (p *PostgresStore) GetTenantByID(ctx context.Context, id uuid.UUID) (*Tenant, error) {
-	query := `SELECT id, name, slug, logo_url, primary_color, max_devices, COALESCE(status, 'ACTIVE'), created_at, updated_at FROM tenants WHERE id = $1`
+	query := `SELECT id, name, slug, logo_url, primary_color, max_devices, COALESCE(status, 'ACTIVE'), support_disabled, created_at, updated_at FROM tenants WHERE id = $1`
 	var t Tenant
 	err := p.db.QueryRowContext(ctx, query, id).Scan(
-		&t.ID, &t.Name, &t.Slug, &t.LogoURL, &t.PrimaryColor, &t.MaxDevices, &t.Status, &t.CreatedAt, &t.UpdatedAt,
+		&t.ID, &t.Name, &t.Slug, &t.LogoURL, &t.PrimaryColor, &t.MaxDevices, &t.Status, &t.SupportDisabled, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -117,10 +117,10 @@ func (p *PostgresStore) GetTenantByID(ctx context.Context, id uuid.UUID) (*Tenan
 }
 
 func (p *PostgresStore) GetTenantBySlug(ctx context.Context, slug string) (*Tenant, error) {
-	query := `SELECT id, name, slug, logo_url, primary_color, max_devices, COALESCE(status, 'ACTIVE'), created_at, updated_at FROM tenants WHERE slug = $1`
+	query := `SELECT id, name, slug, logo_url, primary_color, max_devices, COALESCE(status, 'ACTIVE'), support_disabled, created_at, updated_at FROM tenants WHERE slug = $1`
 	var t Tenant
 	err := p.db.QueryRowContext(ctx, query, slug).Scan(
-		&t.ID, &t.Name, &t.Slug, &t.LogoURL, &t.PrimaryColor, &t.MaxDevices, &t.Status, &t.CreatedAt, &t.UpdatedAt,
+		&t.ID, &t.Name, &t.Slug, &t.LogoURL, &t.PrimaryColor, &t.MaxDevices, &t.Status, &t.SupportDisabled, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -136,11 +136,11 @@ func (p *PostgresStore) UpdateTenant(ctx context.Context, tenant *Tenant) error 
 	tenant.UpdatedAt = now
 	query := `
 		UPDATE tenants
-		SET name = $2, slug = $3, logo_url = $4, primary_color = $5, max_devices = $6, status = $7, updated_at = $8
+		SET name = $2, slug = $3, logo_url = $4, primary_color = $5, max_devices = $6, status = $7, updated_at = $8, support_disabled = $9
 		WHERE id = $1
 	`
 	res, err := p.db.ExecContext(ctx, query,
-		tenant.ID, tenant.Name, tenant.Slug, tenant.LogoURL, tenant.PrimaryColor, tenant.MaxDevices, tenant.Status, tenant.UpdatedAt,
+		tenant.ID, tenant.Name, tenant.Slug, tenant.LogoURL, tenant.PrimaryColor, tenant.MaxDevices, tenant.Status, tenant.UpdatedAt, tenant.SupportDisabled,
 	)
 	if err != nil {
 		return fmt.Errorf("falha ao atualizar tenant: %w", err)
@@ -153,7 +153,7 @@ func (p *PostgresStore) UpdateTenant(ctx context.Context, tenant *Tenant) error 
 }
 
 func (p *PostgresStore) ListTenants(ctx context.Context) ([]Tenant, error) {
-	query := `SELECT id, name, slug, logo_url, primary_color, max_devices, COALESCE(status, 'ACTIVE'), created_at, updated_at FROM tenants ORDER BY created_at DESC`
+	query := `SELECT id, name, slug, logo_url, primary_color, max_devices, COALESCE(status, 'ACTIVE'), support_disabled, created_at, updated_at FROM tenants ORDER BY created_at DESC`
 	rows, err := p.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
@@ -163,7 +163,7 @@ func (p *PostgresStore) ListTenants(ctx context.Context) ([]Tenant, error) {
 	var tenants []Tenant
 	for rows.Next() {
 		var t Tenant
-		if err := rows.Scan(&t.ID, &t.Name, &t.Slug, &t.LogoURL, &t.PrimaryColor, &t.MaxDevices, &t.Status, &t.CreatedAt, &t.UpdatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Slug, &t.LogoURL, &t.PrimaryColor, &t.MaxDevices, &t.Status, &t.SupportDisabled, &t.CreatedAt, &t.UpdatedAt); err != nil {
 			return nil, err
 		}
 		tenants = append(tenants, t)

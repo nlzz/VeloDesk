@@ -29,9 +29,24 @@ pub enum Access {
     },
 }
 
+/// Pedido de ajuda que o cliente escreveu na janela. Não abre acesso nenhum.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Support {
+    #[default]
+    None,
+    /// O texto ainda sem resposta do servidor
+    Sending(String),
+    Sent,
+    /// Não entrou na fila, e por quê
+    Refused(String),
+}
+
 struct State {
     access: Access,
+    support: Support,
+    support_enabled: bool,
     connection: String,
+    agent_id: String,
 }
 
 /// Decide quem entra. Compartilhado entre a janela do cliente e a sinalização.
@@ -39,6 +54,8 @@ pub struct ConsentGate {
     state: Mutex<State>,
     /// Avisa a sinalização de que o cliente encerrou o atendimento
     pub ended_by_client: Notify,
+    /// Avisa a sinalização de que há um pedido de ajuda a enviar
+    pub support_asked: Notify,
 }
 
 impl ConsentGate {
@@ -47,9 +64,13 @@ impl ConsentGate {
         Self {
             state: Mutex::new(State {
                 access: Access::Closed,
+                support: Support::None,
+                support_enabled: false,
                 connection: String::new(),
+                agent_id: String::new(),
             }),
             ended_by_client: Notify::new(),
+            support_asked: Notify::new(),
         }
     }
 
@@ -116,7 +137,36 @@ impl ConsentGate {
             since: now,
             shared: false,
         };
+        state.support = Support::None;
         Ok(())
+    }
+
+    /// Situação do pedido de ajuda
+    pub fn support(&self) -> Support {
+        self.lock().support.clone()
+    }
+
+    /// A empresa usa o botão "Chamar o suporte"; não, até o servidor confirmar
+    pub fn support_enabled(&self) -> bool {
+        self.lock().support_enabled
+    }
+
+    pub fn set_support_enabled(&self, enabled: bool) {
+        self.lock().support_enabled = enabled;
+    }
+
+    /// O cliente pediu ajuda; sem conexão, o pedido sai quando ela voltar
+    pub fn ask_support(&self, description: String) {
+        self.lock().support = Support::Sending(description);
+        self.support_asked.notify_one();
+    }
+
+    /// O servidor respondeu ao pedido; `refusal` é o motivo de não ter entrado na fila
+    pub fn support_answered(&self, refusal: Option<String>) {
+        let mut state = self.lock();
+        if matches!(state.support, Support::Sending(_)) {
+            state.support = refusal.map_or(Support::Sent, Support::Refused);
+        }
     }
 
     /// Avisa o cliente de que a tela e o diagnóstico vão para o Claude, até o fim do atendimento.
@@ -144,9 +194,23 @@ impl ConsentGate {
         self.lock().connection.clone()
     }
 
-    /// Atualiza o texto sobre a conexão com o servidor
+    /// ID deste computador; vazio enquanto não há conexão com o servidor
+    pub fn agent_id(&self) -> String {
+        self.lock().agent_id.clone()
+    }
+
+    /// Sem conexão: `text` diz por quê
     pub fn set_connection(&self, text: impl Into<String>) {
-        self.lock().connection = text.into();
+        let mut state = self.lock();
+        state.connection = text.into();
+        state.agent_id.clear();
+    }
+
+    /// Conectado ao servidor como `agent_id`
+    pub fn set_online(&self, agent_id: String) {
+        let mut state = self.lock();
+        state.connection = format!("ID deste computador: {agent_id}");
+        state.agent_id = agent_id;
     }
 }
 
@@ -206,6 +270,33 @@ mod tests {
         gate.session_ended();
         assert_eq!(gate.access(now), Access::Closed);
         assert_eq!(gate.approve("Ana", &code, now), Err("closed"));
+    }
+
+    #[test]
+    fn a_support_request_waits_for_the_server_and_ends_with_the_visit() {
+        let (gate, now) = (ConsentGate::new(), Instant::now());
+        gate.support_answered(None);
+        assert_eq!(gate.support(), Support::None, "ninguém pediu nada");
+
+        gate.ask_support("Sem internet".into());
+        assert_eq!(gate.support(), Support::Sending("Sem internet".into()));
+        gate.support_answered(Some("fila cheia".into()));
+        assert_eq!(gate.support(), Support::Refused("fila cheia".into()));
+
+        gate.ask_support("Sem internet".into());
+        gate.support_answered(None);
+        assert_eq!(gate.support(), Support::Sent);
+        gate.support_answered(Some("resposta repetida".into()));
+        assert_eq!(gate.support(), Support::Sent);
+        assert_eq!(
+            gate.access(now),
+            Access::Closed,
+            "pedir ajuda não abre acesso"
+        );
+
+        let code = allowed(&gate, now);
+        gate.approve("Ana", &code, now).unwrap();
+        assert_eq!(gate.support(), Support::None, "o técnico chegou");
     }
 
     #[test]
