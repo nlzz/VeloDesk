@@ -19,7 +19,6 @@ import (
 	"velodesk-server/internal/config"
 	"velodesk-server/internal/database"
 	"velodesk-server/internal/handler"
-	"velodesk-server/internal/hub"
 	"velodesk-server/internal/signaling"
 )
 
@@ -55,14 +54,13 @@ func main() {
 
 	// 2. Componentes de Auditoria Criptográfica e Hubs
 	auditMgr := audit.NewManager([]byte(cfg.AuditMasterKey))
-	realtimeHub := hub.NewRealtimeHub()
 	sigHub := signaling.NewHub(cfg, store, auditMgr)
 	h := handler.NewHandler(sigHub, cfg)
 
 	mux := http.NewServeMux()
 
 	// 3. Registra Rotas da API REST Enterprise (Multi-Tenancy, Helpdesk, Auditoria, Hub WS)
-	api.SetupRouter(mux, store, cfg, realtimeHub, auditMgr, sigHub)
+	api.SetupRouter(mux, store, cfg, auditMgr, sigHub)
 
 	// 4. WebSocket de Sinalização WebRTC (P2P e TURN Relay)
 	mux.HandleFunc("/ws", h.HandleWebSocket)

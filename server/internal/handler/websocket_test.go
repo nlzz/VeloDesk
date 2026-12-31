@@ -186,21 +186,15 @@ func TestHandshakeRejectsInvalidIdentity(t *testing.T) {
 	if err := e.store.CreateDevice(context.Background(), noSecret); err != nil {
 		t.Fatal(err)
 	}
-	// ticket_token é entregue a quem abre chamado sem login e não pode alcançar a sinalização.
-	ticketToken, err := auth.GenerateTicketToken(e.cfg.JWTSecret, e.tenant.ID, uuid.New(), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for name, authorization := range map[string]string{
-		"sem identidade":             "",
-		"segredo errado":             "Bearer " + deviceID + ".errado",
-		"segredo vazio":              "Bearer " + deviceID + ".",
-		"terminal inexistente":       "Bearer " + uuid.NewString() + ".x",
-		"terminal sem credencial":    "Bearer " + noSecret.ID.String() + ".",
-		"cadastro expirado":          "Enroll " + e.enrollmentToken(e.company.ID, -time.Second),
-		"cadastro como credencial":   "Bearer " + e.enrollmentToken(e.company.ID, time.Hour),
-		"credencial como cadastro":   "Enroll " + ack.Credential,
-		"ticket_token de um cliente": "Bearer " + ticketToken,
+		"sem identidade":           "",
+		"segredo errado":           "Bearer " + deviceID + ".errado",
+		"segredo vazio":            "Bearer " + deviceID + ".",
+		"terminal inexistente":     "Bearer " + uuid.NewString() + ".x",
+		"terminal sem credencial":  "Bearer " + noSecret.ID.String() + ".",
+		"cadastro expirado":        "Enroll " + e.enrollmentToken(e.company.ID, -time.Second),
+		"cadastro como credencial": "Bearer " + e.enrollmentToken(e.company.ID, time.Hour),
+		"credencial como cadastro": "Enroll " + ack.Credential,
 	} {
 		if conn, status := e.dial(authorization); conn != nil || status != http.StatusUnauthorized {
 			t.Errorf("%s: esperava 401, obteve %d", name, status)

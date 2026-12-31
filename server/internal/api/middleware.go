@@ -16,10 +16,9 @@ import (
 type contextKey string
 
 const (
-	ContextKeyTenant      contextKey = "tenant"
-	ContextKeyClaims      contextKey = "claims"
-	ContextKeyBreakGlass  contextKey = "break_glass_grant"
-	ContextKeyTicketToken contextKey = "ticket_token_claims"
+	ContextKeyTenant     contextKey = "tenant"
+	ContextKeyClaims     contextKey = "claims"
+	ContextKeyBreakGlass contextKey = "break_glass_grant"
 )
 
 // JSONResponse envia resposta em JSON com código de status HTTP.
@@ -191,26 +190,6 @@ func AuthMiddleware(jwtSecret string) func(http.Handler) http.Handler {
 
 			ctx := context.WithValue(r.Context(), ContextKeyClaims, claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
-		})
-	}
-}
-
-// OptionalAuthMiddleware extrai o token JWT caso fornecido, sem bloquear se ausente.
-func OptionalAuthMiddleware(jwtSecret string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			authHeader := r.Header.Get("Authorization")
-			if authHeader != "" && strings.HasPrefix(authHeader, "Bearer ") {
-				tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
-				if claims, err := auth.ValidateToken(jwtSecret, tokenStr); err == nil {
-					if norm, ok := database.NormalizeRole(claims.Role); ok {
-						claims.Role = norm
-						ctx := context.WithValue(r.Context(), ContextKeyClaims, claims)
-						r = r.WithContext(ctx)
-					}
-				}
-			}
-			next.ServeHTTP(w, r)
 		})
 	}
 }

@@ -168,10 +168,9 @@ func TestM1RBACStrictIsolationAndBreakGlass(t *testing.T) {
 		t.Errorf("CORPORATE_AUDITOR GET /audit/events: esperava 200, obteve %d", rr.Code)
 	}
 
-	// Critério 6: /ws/hub rejeita conexão anônima apenas com ?tenant=<slug>
-	wsAnonRR := req(http.MethodGet, "/ws/hub?tenant="+tenant.Slug, "", nil, nil)
-	if wsAnonRR.Code != http.StatusUnauthorized {
-		t.Errorf("/ws/hub anônimo: esperava 401, obteve %d", wsAnonRR.Code)
+	// Critério 6: não há outro canal em tempo real além do /ws, que confere o usuário no banco
+	if rr := req(http.MethodGet, "/ws/hub?token="+adminTok, "", nil, nil); rr.Code != http.StatusNotFound {
+		t.Errorf("/ws/hub: esperava 404, obteve %d", rr.Code)
 	}
 
 	// Critério 7: PLATFORM_PROVIDER bloqueado sem break-glass e auditado com grant ativo
@@ -230,7 +229,7 @@ func TestM1RBACStrictIsolationAndBreakGlass(t *testing.T) {
 		t.Fatal("Evento PROVIDER_BREAK_GLASS_ACCESS não foi registrado na cadeia imutável")
 	}
 
-	// Ticket cross-tenant device attachment deve ser bloqueado e ticket_token deve validar acesso sem JWT
+	// Chamado de outra empresa é recusado, e nenhum chamado abre sem login
 	if rr := req(http.MethodPost, "/api/v1/tickets", "", map[string]string{"subject": "Spam", "requester_name": "X"}, map[string]string{"X-Tenant-Slug": tenant.Slug}); rr.Code != http.StatusUnauthorized {
 		t.Errorf("chamado sem login: esperava 401, obteve %d", rr.Code)
 	}
@@ -251,15 +250,11 @@ func TestM1RBACStrictIsolationAndBreakGlass(t *testing.T) {
 	var ticketResp map[string]interface{}
 	_ = json.Unmarshal(okTicketRR.Body.Bytes(), &ticketResp)
 	tID := ticketResp["id"].(string)
-	tTok := ticketResp["ticket_token"].(string)
-
-	// Sem JWT e sem ticket_token -> 401
-	if rr := req(http.MethodGet, "/api/v1/tickets/"+tID, "", nil, headers); rr.Code != http.StatusUnauthorized {
-		t.Errorf("GET /tickets/:id anônimo sem ticket_token: esperava 401, obteve %d", rr.Code)
+	if _, ok := ticketResp["ticket_token"]; ok {
+		t.Error("o chamado devolveu um acesso que sobrevive ao bloqueio de quem o abriu")
 	}
-	// Com ticket_token válido -> 200
-	if rr := req(http.MethodGet, "/api/v1/tickets/"+tID, "", nil, map[string]string{"X-Tenant-Slug": tenant.Slug, "X-Ticket-Token": tTok}); rr.Code != http.StatusOK {
-		t.Errorf("GET /tickets/:id com ticket_token válido: esperava 200, obteve %d", rr.Code)
+	if rr := req(http.MethodGet, "/api/v1/tickets/"+tID, "", nil, headers); rr.Code != http.StatusUnauthorized {
+		t.Errorf("GET /tickets/:id sem login: esperava 401, obteve %d", rr.Code)
 	}
 
 	// Sessões e transferências segregadas por perfil e carteira

@@ -15,7 +15,6 @@ import (
 	"velodesk-server/internal/auth"
 	"velodesk-server/internal/config"
 	"velodesk-server/internal/database"
-	"velodesk-server/internal/hub"
 	"velodesk-server/internal/signaling"
 )
 
@@ -23,7 +22,6 @@ func setupTestServer(t *testing.T) (*http.ServeMux, database.Store, *config.Conf
 	cfg := config.LoadConfig()
 	store := database.NewMemoryStore()
 	auditMgr := audit.NewManager([]byte(cfg.AuditMasterKey))
-	realtimeHub := hub.NewRealtimeHub()
 
 	// Cria Tenant de teste
 	tenant := &database.Tenant{
@@ -60,7 +58,7 @@ func setupTestServer(t *testing.T) (*http.ServeMux, database.Store, *config.Conf
 	}
 
 	mux := http.NewServeMux()
-	SetupRouter(mux, store, cfg, realtimeHub, auditMgr, signaling.NewHub(cfg, store, auditMgr))
+	SetupRouter(mux, store, cfg, auditMgr, signaling.NewHub(cfg, store, auditMgr))
 
 	return mux, store, cfg, tenant, user
 }

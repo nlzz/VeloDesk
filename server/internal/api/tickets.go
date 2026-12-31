@@ -4,36 +4,19 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"velodesk-server/internal/audit"
-	"velodesk-server/internal/auth"
 	"velodesk-server/internal/database"
-	"velodesk-server/internal/hub"
 )
 
 type TicketHandler struct {
-	store       database.Store
-	realtimeHub *hub.RealtimeHub
-	auditMgr    *audit.Manager
-	jwtSecret   string
+	store    database.Store
+	auditMgr *audit.Manager
 }
 
-func NewTicketHandler(store database.Store, realtimeHub *hub.RealtimeHub, auditMgr *audit.Manager, jwtSecret string) *TicketHandler {
-	return &TicketHandler{
-		store:       store,
-		realtimeHub: realtimeHub,
-		auditMgr:    auditMgr,
-		jwtSecret:   jwtSecret,
-	}
-}
-
-func extractTicketToken(r *http.Request) string {
-	if tok := strings.TrimSpace(r.Header.Get("X-Ticket-Token")); tok != "" {
-		return tok
-	}
-	return strings.TrimSpace(r.URL.Query().Get("ticket_token"))
+func NewTicketHandler(store database.Store, auditMgr *audit.Manager) *TicketHandler {
+	return &TicketHandler{store: store, auditMgr: auditMgr}
 }
 
 // HandleTickets lida com a listagem escopada e abertura validada de chamados.
@@ -175,32 +158,10 @@ func (h *TicketHandler) HandleTickets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		category := hub.CategorySupport
 		ccIDStr := ""
-		if ticket.TerminalProfile == database.TerminalProfileCorporateManaged {
-			category = hub.CategoryCorporate
-		}
 		if ticket.ClientCompanyID != nil {
 			ccIDStr = ticket.ClientCompanyID.String()
 		}
-
-		h.realtimeHub.BroadcastToTenant(tenantID, hub.HubMessage{
-			Type:            hub.TypeNewTicket,
-			TenantID:        tenantID.String(),
-			TicketID:        ticket.ID.String(),
-			Category:        category,
-			TargetProfile:   ticket.TerminalProfile,
-			ClientCompanyID: ccIDStr,
-			Payload: map[string]interface{}{
-				"id":                ticket.ID,
-				"subject":           ticket.Subject,
-				"requester_name":    ticket.RequesterName,
-				"agent_id":          ticket.AgentID,
-				"terminal_profile":  ticket.TerminalProfile,
-				"client_company_id": ccIDStr,
-				"created_at":        ticket.CreatedAt,
-			},
-		})
 
 		_, _ = h.auditMgr.RecordEvent(r.Context(), h.store, tenantID, audit.EventTicketCreated, map[string]interface{}{
 			"ticket_id":         ticket.ID.String(),
@@ -211,7 +172,6 @@ func (h *TicketHandler) HandleTickets(w http.ResponseWriter, r *http.Request) {
 			"client_company_id": ccIDStr,
 		})
 
-		ticketToken, _ := auth.GenerateTicketToken(h.jwtSecret, tenantID, ticket.ID, 7*24*time.Hour)
 		JSONResponse(w, http.StatusCreated, map[string]interface{}{
 			"id":                ticket.ID,
 			"tenant_id":         ticket.TenantID,
@@ -225,7 +185,6 @@ func (h *TicketHandler) HandleTickets(w http.ResponseWriter, r *http.Request) {
 			"screenshot_data":   ticket.ScreenshotData,
 			"created_at":        ticket.CreatedAt,
 			"updated_at":        ticket.UpdatedAt,
-			"ticket_token":      ticketToken,
 		})
 
 	default:
@@ -235,36 +194,20 @@ func (h *TicketHandler) HandleTickets(w http.ResponseWriter, r *http.Request) {
 
 func (h *TicketHandler) authorizeTicketAccess(r *http.Request, tenantID uuid.UUID, ticket *database.Ticket) (bool, string) {
 	claims := getClaims(r)
-	if claims != nil {
-		role := canonicalRole(claims)
-		switch role {
-		case database.RoleCompanyAdmin, database.RoleCorporateAuditor, database.RolePlatformProvider:
-			return true, role
-		case database.RoleInternalITSupport:
-			if ticket.TerminalProfile == database.TerminalProfileCorporateManaged {
-				return true, role
-			}
+	role := canonicalRole(claims)
+	switch role {
+	case database.RoleCompanyAdmin, database.RoleCorporateAuditor, database.RolePlatformProvider:
+		return true, role
+	case database.RoleInternalITSupport:
+		return ticket.TerminalProfile == database.TerminalProfileCorporateManaged, role
+	case database.RoleSupportAgent:
+		if ticket.TerminalProfile != database.TerminalProfileClientOnDemand || ticket.ClientCompanyID == nil {
 			return false, role
-		case database.RoleSupportAgent:
-			if ticket.TerminalProfile != database.TerminalProfileClientOnDemand || ticket.ClientCompanyID == nil {
-				return false, role
-			}
-			ok, err := h.store.HasActivePortfolioAssignment(r.Context(), tenantID, claims.UserID, *ticket.ClientCompanyID)
-			return err == nil && ok, role
 		}
-		return false, role
+		ok, err := h.store.HasActivePortfolioAssignment(r.Context(), tenantID, claims.UserID, *ticket.ClientCompanyID)
+		return err == nil && ok, role
 	}
-
-	// Caminho sem JWT corporativo: exige obrigatoriamente ticket_token válido e restrito ao ticket_id.
-	rawTok := extractTicketToken(r)
-	if rawTok == "" {
-		return false, ""
-	}
-	tClaims, err := auth.ValidateTicketToken(h.jwtSecret, rawTok)
-	if err != nil || tClaims.TenantID != tenantID || tClaims.TicketID != ticket.ID {
-		return false, ""
-	}
-	return true, "CLIENT"
+	return false, role
 }
 
 // HandleTicketOperations lida com rotas aninhadas (/api/v1/tickets/:id/*).
@@ -296,10 +239,6 @@ func (h *TicketHandler) HandleTicketOperations(w http.ResponseWriter, r *http.Re
 
 	allowed, role := h.authorizeTicketAccess(r, tenantID, ticket)
 	if !allowed {
-		if getClaims(r) == nil {
-			ErrorResponse(w, http.StatusUnauthorized, "Autenticação ou ticket_token válido obrigatório")
-			return
-		}
 		ErrorResponse(w, http.StatusForbidden, "Chamado fora do seu escopo ou carteira")
 		return
 	}
@@ -326,25 +265,6 @@ func (h *TicketHandler) HandleTicketOperations(w http.ResponseWriter, r *http.Re
 				ErrorResponse(w, http.StatusBadRequest, "Falha ao atualizar status do chamado")
 				return
 			}
-
-			category := hub.CategorySupport
-			ccIDStr := ""
-			if ticket.TerminalProfile == database.TerminalProfileCorporateManaged {
-				category = hub.CategoryCorporate
-			}
-			if ticket.ClientCompanyID != nil {
-				ccIDStr = ticket.ClientCompanyID.String()
-			}
-
-			h.realtimeHub.BroadcastToTenant(tenantID, hub.HubMessage{
-				Type:            hub.TypeTicketUpdate,
-				TenantID:        tenantID.String(),
-				TicketID:        ticketID.String(),
-				Category:        category,
-				TargetProfile:   ticket.TerminalProfile,
-				ClientCompanyID: ccIDStr,
-				Payload:         map[string]string{"status": req.Status},
-			})
 
 			JSONResponse(w, http.StatusOK, map[string]string{"status": req.Status})
 
@@ -386,10 +306,6 @@ func (h *TicketHandler) HandleTicketOperations(w http.ResponseWriter, r *http.Re
 				ErrorResponse(w, http.StatusBadRequest, "Mensagem e remetente são obrigatórios")
 				return
 			}
-			if role == "CLIENT" {
-				req.SenderType = "USER"
-			}
-
 			msg := &database.TicketMessage{
 				ID:         uuid.New(),
 				TenantID:   tenantID,
@@ -403,13 +319,6 @@ func (h *TicketHandler) HandleTicketOperations(w http.ResponseWriter, r *http.Re
 				ErrorResponse(w, http.StatusInternalServerError, "Erro ao salvar mensagem")
 				return
 			}
-
-			h.realtimeHub.BroadcastToTicket(ticketID, hub.HubMessage{
-				Type:     hub.TypeTicketMessage,
-				TenantID: tenantID.String(),
-				TicketID: ticketID.String(),
-				Payload:  msg,
-			})
 
 			JSONResponse(w, http.StatusCreated, msg)
 

@@ -14,7 +14,7 @@ var (
 	ErrNoClaims     = errors.New("declarações do token ausentes")
 )
 
-// sessionIssuer distingue o token de sessão do ticket_token, assinado com o mesmo segredo.
+// sessionIssuer identifica o token de sessão. Os ticket_token antigos, assinados com o mesmo segredo, seguem recusados.
 const sessionIssuer = "velodesk-enterprise-hub"
 
 // JWTClaims define os campos padronizados do token de sessão.

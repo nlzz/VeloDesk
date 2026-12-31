@@ -8,23 +8,16 @@ import (
 	"github.com/google/uuid"
 	"velodesk-server/internal/audit"
 	"velodesk-server/internal/database"
-	"velodesk-server/internal/hub"
 )
 
 // PortfolioHandler gerencia empresas-clientes (client_companies) e carteiras de atendimento.
 type PortfolioHandler struct {
-	store       database.Store
-	realtimeHub *hub.RealtimeHub
-	auditMgr    *audit.Manager
+	store    database.Store
+	auditMgr *audit.Manager
 }
 
-// NewPortfolioHandler inicializa o handler de empresas-clientes e carteiras.
-func NewPortfolioHandler(store database.Store, realtimeHub *hub.RealtimeHub, auditMgr *audit.Manager) *PortfolioHandler {
-	return &PortfolioHandler{
-		store:       store,
-		realtimeHub: realtimeHub,
-		auditMgr:    auditMgr,
-	}
+func NewPortfolioHandler(store database.Store, auditMgr *audit.Manager) *PortfolioHandler {
+	return &PortfolioHandler{store: store, auditMgr: auditMgr}
 }
 
 // HandleClientCompanies lista ou cria empresas-clientes do tenant.
@@ -278,12 +271,6 @@ func (h *PortfolioHandler) HandlePortfolios(w http.ResponseWriter, r *http.Reque
 			return
 		}
 
-		if h.realtimeHub != nil {
-			if ids, err := h.store.ListAllowedClientCompanyIDs(r.Context(), tenantID, req.UserID); err == nil {
-				h.realtimeHub.UpdateSubscriberPortfolio(tenantID, req.UserID, ids)
-			}
-		}
-
 		if h.auditMgr != nil {
 			_, _ = h.auditMgr.RecordEvent(r.Context(), h.store, tenantID, audit.EventPortfolioAssigned, map[string]interface{}{
 				"assignment_id":     pa.ID.String(),
@@ -321,7 +308,7 @@ func (h *PortfolioHandler) HandlePortfolioByID(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	// Recupera lista antes de revogar para saber qual usuário atualizar no RealtimeHub
+	// A auditoria registra de quem e de qual empresa era o vínculo.
 	existingList, _ := h.store.ListPortfolioAssignments(r.Context(), tenantID, nil)
 	var targetUserID uuid.UUID
 	var targetCompanyID uuid.UUID
@@ -336,12 +323,6 @@ func (h *PortfolioHandler) HandlePortfolioByID(w http.ResponseWriter, r *http.Re
 	if err := h.store.RevokePortfolio(r.Context(), tenantID, assignmentID); err != nil {
 		ErrorResponse(w, http.StatusNotFound, "Vínculo de carteira não encontrado")
 		return
-	}
-
-	if h.realtimeHub != nil && targetUserID != uuid.Nil {
-		if ids, err := h.store.ListAllowedClientCompanyIDs(r.Context(), tenantID, targetUserID); err == nil {
-			h.realtimeHub.UpdateSubscriberPortfolio(tenantID, targetUserID, ids)
-		}
 	}
 
 	if h.auditMgr != nil {

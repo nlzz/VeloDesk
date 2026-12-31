@@ -46,7 +46,7 @@ O VeloDesk suporta dois modos de execução sincronizados pelo mesmo código-fon
 
 ### Modo A — VPS / Docker (Canônico)
 * Arquivo: [infra/docker-compose.yml](infra/docker-compose.yml) (ou [docker-compose.yml](docker-compose.yml) na raiz, que o inclui).
-* O binário Go (`velodesk-server`) escuta diretamente em `:8080`, serve `server/web/`, `/api/*`, `/ws` e `/ws/hub`.
+* O binário Go (`velodesk-server`) escuta diretamente em `:8080`, serve `server/web/`, `/api/*` e `/ws`.
 * Serviços auxiliares: `postgres` (só na rede interna) e `coturn` (`3478/tcp+udp`, `50000-50999/udp`). Roteiro em [infra/README.md](infra/README.md).
 
 ### Modo B — StayCloud PaaS (Node + Binário Go)
