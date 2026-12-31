@@ -151,8 +151,7 @@ func (h *BreakGlassHandler) HandleGrantAction(w http.ResponseWriter, r *http.Req
 	}
 	for _, g := range grants {
 		if g.ID == grantID && g.Scope == database.BreakGlassScopeSupportDiagnostics {
-			// shortcut: corta também os atendimentos do master em outras empresas; separar por empresa se ele atender várias ao mesmo tempo.
-			h.sigHub.CutUser(g.ProviderUserID)
+			h.sigHub.CutUser(g.ProviderUserID, tenantID)
 		}
 	}
 

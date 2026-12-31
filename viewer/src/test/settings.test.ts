@@ -1,5 +1,5 @@
-import { expect, it } from 'vitest';
-import { UserInfo } from '../services/api';
+import { expect, it, vi } from 'vitest';
+import type { UserInfo } from '../services/api';
 import { accessState, activeTechnicians, readyManagers } from '../utils/settings';
 
 const user = (id: string, role: string, extra: Partial<UserInfo> = {}): UserInfo => ({ id, role, name: id, email: `${id}@a.b`, status: 'ACTIVE', tenant_id: 't', ...extra });
@@ -29,4 +29,17 @@ it('técnico da empresa é quem está vinculado, ativo e ainda é técnico', () 
   ];
   expect(activeTechnicians('padaria', team, links).map((u) => u.id)).toEqual(['teo', 'lia']);
   expect(activeTechnicians('vazia', team, links)).toEqual([]);
+});
+
+it('renomear solta o endereço antigo, para outra empresa poder usar o nome', async () => {
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+  const { api } = await import('../services/api');
+  const sent: unknown[] = [];
+  vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+    sent.push(JSON.parse(init.body as string));
+    return new Response('{}', { headers: { 'Content-Type': 'application/json' } });
+  });
+  await api.updateClientCompany('c1', { name: 'Auto Center São João' });
+  await api.updateClientCompany('c1', { status: 'SUSPENDED' });
+  expect(sent).toEqual([{ name: 'Auto Center São João', slug: 'auto-center-sao-joao' }, { status: 'SUSPENDED' }]);
 });

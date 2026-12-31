@@ -21,10 +21,11 @@ Senha provisória: ${password}
 
 A senha vale por 72 horas e só serve para o primeiro acesso, quando você cria a sua.`;
 
-  useEffect(() => {
+  const open = () => {
     ref.current?.showModal();
     copyRef.current?.focus(); // um Enter distraído copia, em vez de fechar e perder a senha
-  }, []);
+  };
+  useEffect(open, []);
 
   const handleCopy = () =>
     navigator.clipboard.writeText(message).then(
@@ -37,7 +38,7 @@ A senha vale por 72 horas e só serve para o primeiro acesso, quando você cria 
       ref={ref}
       aria-labelledby="provisional-title"
       onCancel={(e) => e.preventDefault()}
-      onClose={() => ref.current?.showModal()} // o navegador fecha no segundo Esc, mesmo com o cancelamento acima
+      onClose={open} // o navegador fecha no segundo Esc, mesmo com o cancelamento acima
       className="!m-auto bg-slate-900 text-slate-200 border border-slate-800 rounded-3xl max-w-md w-[calc(100%-2rem)] p-6 space-y-4 shadow-2xl backdrop:bg-black/75"
     >
       <h2 id="provisional-title" className="text-sm font-bold text-slate-100">

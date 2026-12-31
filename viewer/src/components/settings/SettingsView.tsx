@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, UserInfo } from '../../services/api';
 import { normalizeRole } from '../../utils/roles';
 import { CompaniesSection } from './CompaniesSection';
@@ -12,7 +12,10 @@ export const SettingsView: React.FC<{ user: UserInfo }> = ({ user }) => {
   const [data, setData] = useState<SettingsData | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const lastLoad = useRef(0);
+
   const load = useCallback(async () => {
+    const mine = ++lastLoad.current;
     try {
       const [companies, buttons, team, links] = await Promise.all([
         api.listClientCompanies(),
@@ -20,11 +23,12 @@ export const SettingsView: React.FC<{ user: UserInfo }> = ({ user }) => {
         api.listTeam(),
         api.listCompanyLinks(),
       ]);
+      if (mine !== lastLoad.current) return; // uma carga mais nova já está a caminho
       const byName = (a: { name?: string }, b: { name?: string }) => (a.name ?? '').localeCompare(b.name ?? '', 'pt-BR');
       setData({ companies: companies.sort(byName), buttons, team: team.sort(byName), links });
       setError(null);
     } catch (err: any) {
-      setError(err.message);
+      if (mine === lastLoad.current) setError(err.message);
     }
   }, []);
 

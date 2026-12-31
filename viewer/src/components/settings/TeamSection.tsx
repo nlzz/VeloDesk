@@ -127,6 +127,7 @@ export const TeamSection: React.FC<TeamSectionProps> = ({ data, reload, me, canW
                     {role === 'SUPPORT_AGENT' && !isBlocked && (
                       <button
                         type="button"
+                        aria-label={`Empresas (${companies}) de ${user.name}`}
                         aria-expanded={picking === user.id}
                         onClick={() => setPicking(picking === user.id ? null : user.id)}
                         className={buttonClass}
@@ -158,6 +159,7 @@ export const TeamSection: React.FC<TeamSectionProps> = ({ data, reload, me, canW
                     </select>
                     <button
                       type="button"
+                      aria-label={`Redefinir senha de ${user.name}`}
                       disabled={isBusy}
                       onClick={() => ask(user, `Redefinir a senha de ${user.name}?`, 'Redefinir senha', { reset_password: true })}
                       className={buttonClass}
@@ -166,6 +168,7 @@ export const TeamSection: React.FC<TeamSectionProps> = ({ data, reload, me, canW
                     </button>
                     <button
                       type="button"
+                      aria-label={`${isBlocked ? 'Desbloquear' : 'Bloquear'} ${user.name}`}
                       disabled={isBusy}
                       onClick={() =>
                         isBlocked ? change(user, { status: 'ACTIVE' }) : ask(user, `Bloquear ${user.name}?`, 'Bloquear', { status: 'BLOCKED' })

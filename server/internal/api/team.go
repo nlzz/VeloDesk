@@ -215,7 +215,7 @@ func (h *TeamHandler) change(w http.ResponseWriter, r *http.Request, change data
 	case err != nil:
 		ErrorResponse(w, http.StatusInternalServerError, "Erro ao gravar a mudança")
 	default:
-		h.sigHub.CutUser(change.TargetID)
+		h.sigHub.CutUser(change.TargetID, uuid.Nil)
 		return true
 	}
 	return false

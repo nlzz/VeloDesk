@@ -1,3 +1,5 @@
+import { slugify } from '../utils/enrollment';
+
 // API Client para o VeloDesk Enterprise Hub
 
 export interface TenantInfo {
@@ -376,7 +378,9 @@ class ApiService {
   }
 
   public async updateClientCompany(id: string, change: { name?: string; status?: ClientCompany['status'] }): Promise<ClientCompany> {
-    return this.request<ClientCompany>(`/api/v1/client-companies/${id}`, { method: 'PUT', body: JSON.stringify(change) });
+    // O endereço também é único: sem mudar junto, o nome antigo ficaria preso para sempre.
+    const body = change.name ? { ...change, slug: slugify(change.name) } : change;
+    return this.request<ClientCompany>(`/api/v1/client-companies/${id}`, { method: 'PUT', body: JSON.stringify(body) });
   }
 
   // Equipe

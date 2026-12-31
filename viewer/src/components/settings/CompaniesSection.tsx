@@ -40,6 +40,7 @@ export const CompaniesSection: React.FC<{ data: SettingsData; reload: () => Prom
           const company = data.companies.find((c) => c.id === button.client_company_id);
           const isBusy = busy.includes(button.client_company_id);
           const isSuspended = company?.status === 'SUSPENDED';
+          const name = button.name || 'Computadores internos da minha empresa';
           const technicians = company && activeTechnicians(company.id, data.team, data.links);
           return (
             <li key={button.client_company_id} className="py-3 first:pt-0 last:pb-0 space-y-2">
@@ -65,16 +66,17 @@ export const CompaniesSection: React.FC<{ data: SettingsData; reload: () => Prom
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="flex-1 min-w-40 font-semibold text-slate-100 break-words">
-                    {button.name || 'Computadores internos da minha empresa'}
+                    {name}
                     {isSuspended && <span className="ml-2 text-amber-300">Suspensa</span>}
                   </span>
                   {company && (
                     <div className="flex gap-2">
-                      <button type="button" disabled={isBusy} onClick={() => setRenaming({ id: company.id, name: company.name })} className={buttonClass}>
+                      <button type="button" aria-label={`Renomear ${name}`} disabled={isBusy} onClick={() => setRenaming({ id: company.id, name })} className={buttonClass}>
                         Renomear
                       </button>
                       <button
                         type="button"
+                        aria-label={`${isSuspended ? 'Reativar' : 'Suspender'} ${name}`}
                         disabled={isBusy}
                         onClick={() =>
                           isSuspended ? run(company.id, () => api.updateClientCompany(company.id, { status: 'ACTIVE' })) : suspend(company)
@@ -91,6 +93,7 @@ export const CompaniesSection: React.FC<{ data: SettingsData; reload: () => Prom
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
+                  aria-label={`Mostrar o botão "Chamar o suporte": ${name}`}
                   checked={button.enabled}
                   disabled={isBusy}
                   onChange={() => run(button.client_company_id, () => api.setSupportButton({ ...button, enabled: !button.enabled }))}

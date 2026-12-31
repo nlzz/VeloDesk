@@ -115,8 +115,8 @@ func TestRevokingTheGrantCutsTheMaster(t *testing.T) {
 	mux, store, cfg, tenant, _, hub := setupTestHub(t)
 	admin := loginAs(t, store, cfg, tenant.ID, database.RoleCompanyAdmin)
 	master := loginAs(t, store, cfg, uuid.Nil, database.RolePlatformProvider)
-	grant := func(scope string) string {
-		rr := call(mux, http.MethodPost, "/api/v1/break-glass/grants", admin, map[string]any{
+	grant := func(manager, scope string) string {
+		rr := call(mux, http.MethodPost, "/api/v1/break-glass/grants", manager, map[string]any{
 			"provider_user_id": userOf(t, cfg, master), "scope": scope, "reason": "Impressora fora do ar", "ttl_minutes": 60,
 		})
 		var got struct{ ID string }
@@ -125,18 +125,29 @@ func TestRevokingTheGrantCutsTheMaster(t *testing.T) {
 		}
 		return got.ID
 	}
-	revoke := func(id string) {
-		if rr := call(mux, http.MethodPost, "/api/v1/break-glass/grants/"+id+"/revoke", admin, nil); rr.Code != http.StatusOK {
+	revoke := func(manager, id string) {
+		if rr := call(mux, http.MethodPost, "/api/v1/break-glass/grants/"+id+"/revoke", manager, nil); rr.Code != http.StatusOK {
 			t.Fatalf("revogar: %d %s", rr.Code, rr.Body)
 		}
 	}
-	support, auditing := grant(database.BreakGlassScopeSupportDiagnostics), grant(database.BreakGlassScopeAuditInspection)
+	support, auditing := grant(admin, database.BreakGlassScopeSupportDiagnostics), grant(admin, database.BreakGlassScopeAuditInspection)
 	session := openSession(t, hub, store, newDevice(t, store, tenant.ID, nil), master)
 
-	revoke(auditing)
+	revoke(admin, auditing)
 	if n := hub.GetStats().ActiveSessions; n != 1 {
 		t.Fatalf("revogar outra liberação não pode derrubar o atendimento: %d", n)
 	}
-	revoke(support)
+
+	beta := &database.Tenant{Name: "Beta", Slug: "beta"}
+	if err := store.CreateTenant(context.Background(), beta); err != nil {
+		t.Fatal(err)
+	}
+	betaAdmin := loginAs(t, store, cfg, beta.ID, database.RoleCompanyAdmin)
+	revoke(betaAdmin, grant(betaAdmin, database.BreakGlassScopeSupportDiagnostics))
+	if n := hub.GetStats().ActiveSessions; n != 1 {
+		t.Fatalf("a Beta derrubou o atendimento de outra empresa: %d", n)
+	}
+
+	revoke(admin, support)
 	session.expectCut()
 }

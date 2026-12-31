@@ -95,7 +95,7 @@ func (st *sessionTest) block() {
 	}); err != nil {
 		st.Fatal(err)
 	}
-	st.hub.CutUser(st.admin.UserID)
+	st.hub.CutUser(st.admin.UserID, uuid.Nil)
 }
 
 func TestCutUserEndsTheRunningSession(t *testing.T) {

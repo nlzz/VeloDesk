@@ -86,7 +86,7 @@ func (h *AuthHandler) HandleChangePassword(w http.ResponseWriter, r *http.Reques
 		ErrorResponse(w, http.StatusInternalServerError, "Erro ao gravar a senha")
 		return
 	}
-	h.sigHub.CutUser(user.ID)
+	h.sigHub.CutUser(user.ID, uuid.Nil)
 	if user.TenantID != uuid.Nil {
 		if _, err := h.auditMgr.RecordEvent(r.Context(), h.store, user.TenantID, audit.EventUserPasswordChanged, accessDetails(claims, user)); err != nil {
 			log.Printf("[Auth] Troca de senha de %s sem registro na auditoria: %v", user.ID, err)

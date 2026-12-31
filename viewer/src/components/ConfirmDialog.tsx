@@ -26,14 +26,14 @@ export const ConfirmDialog: React.FC<{ question: Question; onClose: () => void }
       </h2>
       <p className="leading-relaxed">{question.text}</p>
       <div className="flex justify-end gap-2">
-        <button type="button" onClick={onClose} className="px-4 py-2 rounded-xl hover:bg-slate-800 transition">
+        <button type="button" onClick={() => ref.current?.close()} className="px-4 py-2 rounded-xl hover:bg-slate-800 transition">
           Cancelar
         </button>
         <button
           type="button"
           onClick={() => {
             question.onConfirm();
-            onClose();
+            ref.current?.close(); // fechar pelo diálogo devolve o foco a quem o abriu
           }}
           className="px-5 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl transition"
         >

@@ -55,8 +55,9 @@ func (h *Hub) currentUser(ctx context.Context, claims *auth.JWTClaims) (*auth.JW
 	return &current, nil
 }
 
-// CutUser encerra os atendimentos e os pedidos de um usuário. Chamar depois de gravar a mudança no banco.
-func (h *Hub) CutUser(userID uuid.UUID) {
+// CutUser encerra os atendimentos de um usuário numa empresa, ou em todas com uuid.Nil, e recusa os pedidos
+// dele que ainda estejam sendo conferidos. Chamar depois de gravar a mudança no banco.
+func (h *Hub) CutUser(userID, tenantID uuid.UUID) {
 	h.mu.Lock()
 	for id, viewer := range h.viewers {
 		if viewer.User.UserID == userID {
@@ -65,7 +66,7 @@ func (h *Hub) CutUser(userID uuid.UUID) {
 	}
 	var ended []*Session
 	for id, session := range h.sessions {
-		if session.Viewer.User.UserID == userID {
+		if session.Viewer.User.UserID == userID && (tenantID == uuid.Nil || session.Agent.Device.TenantID == tenantID) {
 			delete(h.sessions, id)
 			ended = append(ended, session)
 		}

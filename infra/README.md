@@ -114,7 +114,7 @@ Quem esquece a senha pede outra a um gerente; o único gerente de uma empresa pe
 docker exec "$srv" /app/velodesk-server reset-master-password EMAIL_DO_MASTER
 ```
 
-A senha provisória aparece uma vez no terminal e vale 72 horas. O que o master tiver aberto cai na hora.
+A senha provisória aparece uma vez no terminal e vale 72 horas. O login antigo dele para de valer na hora, mas o comando não alcança um atendimento já aberto. Se houver suspeita de invasão, reinicie o serviço em seguida: `docker restart "$srv"` encerra todos os atendimentos.
 
 ## 9. Atualizar e voltar atrás
 
@@ -124,6 +124,6 @@ Na versão com a página de Configurações, confira antes se há e-mails repeti
 docker exec "$db" psql -U velodesk -d velodesk -c "SELECT LOWER(email), COUNT(*) FROM users GROUP BY 1 HAVING COUNT(*) > 1" -c "SELECT tenant_id, LOWER(name), COUNT(*) FROM client_companies GROUP BY 1, 2 HAVING COUNT(*) > 1"
 ```
 
-Quem já está no painel continua dentro. Se voltar à versão anterior, os dados ficam, mas ela não conhece senha provisória nem corta quem for bloqueado: um bloqueado que já entrou continua até o login vencer. Depois de atualizar, faça um atendimento de verdade com um segundo técnico.
+Quem já está no painel continua dentro, mas com a tela antiga: peça para recarregar a página. O Painel Master antigo ainda pede uma senha digitada, que o servidor novo ignora. Se voltar à versão anterior, os dados ficam, mas ela não conhece senha provisória nem corta quem for bloqueado: um bloqueado que já entrou continua até o login vencer. Depois de atualizar, faça um atendimento de verdade com um segundo técnico.
 
 Rode o backup antes de cada deploy. O campo Branch do EasyPanel só aceita branch, não commit nem tag. Para voltar, crie uma a partir da versão anterior (`git push origin COMMIT:refs/heads/volta`), aponte o campo para ela e faça o deploy de novo.
