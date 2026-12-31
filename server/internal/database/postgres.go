@@ -210,33 +210,28 @@ func (p *PostgresStore) CreateUser(ctx context.Context, user *User) error {
 	user.CreatedAt = now
 	user.UpdatedAt = now
 
-	if user.TenantID == uuid.Nil {
-		query := `
-			INSERT INTO users (id, tenant_id, name, email, password_hash, role, status, mfa_secret, created_at, updated_at, provisional_until)
-			VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		`
-		_, err := p.db.ExecContext(ctx, query,
-			user.ID, user.Name, user.Email, user.PasswordHash, user.Role, user.Status, user.MFASecret, user.CreatedAt, user.UpdatedAt, user.ProvisionalUntil,
-		)
-		return err
-	}
-
-	return p.WithTenantTx(ctx, user.TenantID, func(tx *sql.Tx) error {
-		query := `
+	insert := func(exec func(context.Context, string, ...any) (sql.Result, error)) error {
+		_, err := exec(ctx, `
 			INSERT INTO users (id, tenant_id, name, email, password_hash, role, status, mfa_secret, created_at, updated_at, provisional_until)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		`
-		_, err := tx.ExecContext(ctx, query,
-			user.ID, user.TenantID, user.Name, user.Email, user.PasswordHash, user.Role, user.Status, user.MFASecret, user.CreatedAt, user.UpdatedAt, user.ProvisionalUntil,
-		)
+		`, user.ID, uuid.NullUUID{UUID: user.TenantID, Valid: user.TenantID != uuid.Nil}, user.Name, user.Email, user.PasswordHash,
+			user.Role, user.Status, user.MFASecret, user.CreatedAt, user.UpdatedAt, user.ProvisionalUntil)
+		var pgErr *pq.Error
+		if errors.As(err, &pgErr) && pgErr.Code.Name() == "unique_violation" {
+			return ErrAlreadyExists
+		}
 		return err
-	})
+	}
+	if user.TenantID == uuid.Nil {
+		return insert(p.db.ExecContext)
+	}
+	return p.WithTenantTx(ctx, user.TenantID, func(tx *sql.Tx) error { return insert(tx.ExecContext) })
 }
 
 func (p *PostgresStore) GetUserByEmail(ctx context.Context, tenantID uuid.UUID, email string) (*User, error) {
 	var u User
 	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		query := `SELECT ` + userColumns + ` FROM users WHERE email = $1`
+		query := `SELECT ` + userColumns + ` FROM users WHERE LOWER(email) = LOWER($1)`
 		row := tx.QueryRowContext(ctx, query, email)
 		return row.Scan(u.fields()...)
 	})

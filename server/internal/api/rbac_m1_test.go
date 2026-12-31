@@ -148,19 +148,16 @@ func TestM1RBACStrictIsolationAndBreakGlass(t *testing.T) {
 		t.Errorf("COMPANY_ADMIN criando SUPERADMIN: esperava 403, obteve %d", rr.Code)
 	}
 
-	// Critério 5: admin.go preserva CORPORATE_AUDITOR e INTERNAL_IT_SUPPORT e rejeita role inválida com 400
+	// Critério 5: o master não cria gente da equipe; papel inválido dá 400
 	if rr := req(http.MethodPost, "/api/v1/admin/users", providerTok, map[string]string{
 		"tenant_id": tenant.ID.String(), "name": "Bad", "email": "bad@alfa.com", "password": "Password123!", "role": "PAPEL_INEXISTENTE",
 	}, nil); rr.Code != http.StatusBadRequest {
 		t.Errorf("Role inválida em /admin/users: esperava 400, obteve %d", rr.Code)
 	}
-	audRR := req(http.MethodPost, "/api/v1/admin/users", providerTok, map[string]string{
-		"tenant_id": tenant.ID.String(), "name": "Novo Auditor", "email": "aud2@alfa.com", "password": "Password123!", "role": "AUDITOR",
-	}, nil)
-	var audResp map[string]interface{}
-	_ = json.Unmarshal(audRR.Body.Bytes(), &audResp)
-	if audRR.Code != http.StatusCreated || audResp["role"] != database.RoleCorporateAuditor {
-		t.Fatalf("AUDITOR deveria ser normalizado para CORPORATE_AUDITOR, obteve %d %+v", audRR.Code, audResp)
+	if rr := req(http.MethodPost, "/api/v1/admin/users", providerTok, map[string]string{
+		"tenant_id": tenant.ID.String(), "name": "Novo Auditor", "email": "aud2@alfa.com", "role": "AUDITOR",
+	}, nil); rr.Code != http.StatusForbidden {
+		t.Errorf("PLATFORM_PROVIDER criando auditor: esperava 403, obteve %d", rr.Code)
 	}
 
 	// CORPORATE_AUDITOR consegue ler auditoria mas não inicia sessão

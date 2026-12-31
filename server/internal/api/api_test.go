@@ -349,10 +349,9 @@ func TestSuperAdminAndAuthEndpoints(t *testing.T) {
 	// 8. Super-Admin cria novo usuário POST /api/v1/admin/users
 	newUserBody, _ := json.Marshal(map[string]interface{}{
 		"tenant_id": createdTenant.ID.String(),
-		"name":      "Novo Técnico Beta",
-		"email":     "tech@beta.com",
-		"password":  "SenhaBeta2026!",
-		"role":      "TECHNICIAN",
+		"name":      "Gerente Beta",
+		"email":     "gerente@beta.com",
+		"role":      "ADMIN",
 	})
 	newUserReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/users", bytes.NewReader(newUserBody))
 	newUserReq.Header.Set("Authorization", "Bearer "+superToken)

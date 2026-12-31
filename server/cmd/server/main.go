@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -38,6 +39,11 @@ func main() {
 		}
 		defer pgStore.Close()
 
+		if len(os.Args) > 1 {
+			runCommand(pgStore, os.Args[1:])
+			return
+		}
+
 		log.Printf("[Database] Aplicando migrações com Row-Level Security forçado...")
 		if err := pgStore.Migrate(context.Background(), database.SchemaSQL); err != nil {
 			log.Fatalf("[Database] Falha ao aplicar migrações: %v", err)
@@ -45,6 +51,9 @@ func main() {
 		store = pgStore
 		log.Printf("[Database] PostgreSQL migrado e pronto com RLS.")
 	} else {
+		if len(os.Args) > 1 {
+			log.Fatal("Os comandos precisam do banco: DATABASE_URL não configurada.")
+		}
 		log.Printf("[Database] DATABASE_URL não configurada; operando com MemoryStore isolado.")
 		store = database.NewMemoryStore()
 	}
@@ -134,6 +143,34 @@ func main() {
 	}
 
 	fmt.Println("[Server] Servidor finalizado com sucesso.")
+}
+
+// runCommand atende "velodesk-server reset-master-password <e-mail>", para quem tem acesso ao servidor.
+func runCommand(store database.Store, args []string) {
+	if len(args) != 2 || args[0] != "reset-master-password" {
+		log.Fatal("Uso: velodesk-server reset-master-password <e-mail>")
+	}
+	password, err := resetMasterPassword(context.Background(), store, args[1])
+	if err != nil {
+		log.Fatalf("Senha não redefinida: %v", err)
+	}
+	fmt.Printf("Senha provisória, válida por 72 horas: %s\n", password)
+}
+
+// resetMasterPassword dá uma senha provisória a um master e invalida os logins dele.
+func resetMasterPassword(ctx context.Context, store database.Store, email string) (string, error) {
+	user, err := store.GetUserByEmailGlobal(ctx, email)
+	if err != nil {
+		return "", err
+	}
+	if user.TenantID != uuid.Nil || !database.IsPlatformProviderRole(user.Role) {
+		return "", errors.New("este e-mail não é de um master")
+	}
+	password, hash, until, err := auth.NewProvisionalPassword()
+	if err != nil {
+		return "", err
+	}
+	return password, store.ChangeUserAccess(ctx, database.AccessChange{TargetID: user.ID, PasswordHash: hash, ProvisionalUntil: &until})
 }
 
 func seedSuperAdmin(store database.Store, cfg *config.Config) {

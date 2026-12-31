@@ -1,7 +1,9 @@
 package auth
 
 import (
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestArgon2PasswordHashing(t *testing.T) {
@@ -41,5 +43,22 @@ func TestArgon2PasswordHashing(t *testing.T) {
 	}
 	if wrongMatch {
 		t.Fatal("Senha incorreta foi validada como verdadeira")
+	}
+}
+
+func TestProvisionalPasswordFormat(t *testing.T) {
+	password, hash, until, err := NewProvisionalPassword()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := strings.Split(password, "-")
+	if len(password) != 19 || len(blocks) != 4 || strings.ToUpper(password) != password {
+		t.Errorf("formato inesperado da provisória")
+	}
+	if ok, err := VerifyPassword(password, hash); !ok || err != nil {
+		t.Errorf("o hash não confere: %v", err)
+	}
+	if left := time.Until(until); left < 71*time.Hour || left > 72*time.Hour {
+		t.Errorf("validade: %v", left)
 	}
 }

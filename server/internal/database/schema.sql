@@ -30,9 +30,11 @@ CREATE TABLE IF NOT EXISTS users (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_users_email ON users(LOWER(email));
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_tenant_email ON users(tenant_id, LOWER(email)) WHERE tenant_id IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_provider_email ON users(LOWER(email)) WHERE tenant_id IS NULL;
+-- Um e-mail, uma pessoa, em todas as empresas: o login não pergunta a empresa.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(LOWER(email));
+DROP INDEX IF EXISTS idx_users_email;
+DROP INDEX IF EXISTS idx_users_tenant_email;
+DROP INDEX IF EXISTS idx_users_provider_email;
 
 -- 3. Client Companies (Empresas-clientes finais atendidas pelo Tenant)
 CREATE TABLE IF NOT EXISTS client_companies (

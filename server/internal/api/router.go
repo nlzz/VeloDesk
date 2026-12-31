@@ -19,7 +19,7 @@ func SetupRouter(
 ) {
 	teamHandler := &TeamHandler{store: store, auditMgr: auditMgr, sigHub: sigHub}
 	authHandler := NewAuthHandler(store, cfg, auditMgr, sigHub)
-	adminHandler := NewAdminHandler(store, cfg)
+	adminHandler := NewAdminHandler(store, teamHandler)
 	tenantHandler := NewTenantHandler(store)
 	portfolioHandler := NewPortfolioHandler(store, auditMgr)
 	breakGlassHandler := NewBreakGlassHandler(store, auditMgr, sigHub)

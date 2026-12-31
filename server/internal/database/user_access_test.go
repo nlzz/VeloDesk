@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -124,6 +125,36 @@ func TestPostgresAndMemoryChangeUserAccess(t *testing.T) {
 		}
 		if err := store.ChangeUserAccess(ctx, database.AccessChange{TargetID: ana, PasswordHash: "h4"}); !errors.Is(err, database.ErrNotFound) {
 			t.Errorf("o caminho do master alcançou alguém de uma empresa: %v", err)
+		}
+	})
+}
+
+func TestPostgresAndMemoryKeepEmailUnique(t *testing.T) {
+	stores(t, func(t *testing.T, store database.Store) {
+		ctx := context.Background()
+		email := uuid.NewString() + "@alfa.test"
+		tenants := []uuid.UUID{uuid.Nil}
+		for range 2 {
+			tenant := &database.Tenant{Name: "T", Slug: uuid.NewString()}
+			if err := store.CreateTenant(ctx, tenant); err != nil {
+				t.Fatal(err)
+			}
+			tenants = append(tenants, tenant.ID)
+		}
+		if err := store.CreateUser(ctx, &database.User{TenantID: tenants[1], Name: "U", Email: email, Role: database.RoleCompanyAdmin}); err != nil {
+			t.Fatal(err)
+		}
+		for _, tenant := range tenants {
+			err := store.CreateUser(ctx, &database.User{TenantID: tenant, Name: "U", Email: strings.ToUpper(email), Role: database.RolePlatformProvider})
+			if !errors.Is(err, database.ErrAlreadyExists) {
+				t.Errorf("e-mail repetido na empresa %s: %v", tenant, err)
+			}
+		}
+		if _, err := store.GetUserByEmail(ctx, tenants[1], strings.ToUpper(email)); err != nil {
+			t.Errorf("busca na empresa: %v", err)
+		}
+		if _, err := store.GetUserByEmailGlobal(ctx, strings.ToUpper(email)); err != nil {
+			t.Errorf("busca global: %v", err)
 		}
 	})
 }

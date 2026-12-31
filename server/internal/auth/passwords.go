@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -119,4 +120,14 @@ func VerifyPassword(password, encodedHash string) (bool, error) {
 	}
 
 	return false, nil
+}
+
+const provisionalLifetime = 72 * time.Hour
+
+// NewProvisionalPassword gera uma senha de 80 bits no formato ABCD-EFGH-IJKL-MNOP; os hífens fazem parte dela.
+func NewProvisionalPassword() (password, hash string, until time.Time, err error) {
+	letters := rand.Text()
+	password = letters[:4] + "-" + letters[4:8] + "-" + letters[8:12] + "-" + letters[12:16]
+	hash, err = HashPassword(password, DefaultArgon2Params)
+	return password, hash, time.Now().UTC().Add(provisionalLifetime), err
 }

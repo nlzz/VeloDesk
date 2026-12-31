@@ -10,11 +10,15 @@ import (
 
 	"github.com/google/uuid"
 	"velodesk-server/internal/audit"
+	"velodesk-server/internal/auth"
 	"velodesk-server/internal/database"
 	"velodesk-server/internal/signaling"
 )
 
-const unrecorded = "Não foi possível registrar na auditoria, então nada foi mudado. Tente de novo."
+const (
+	unrecorded = "Não foi possível registrar na auditoria, então nada foi mudado. Tente de novo."
+	emailTaken = "Já existe alguém com este e-mail."
+)
 
 // TeamHandler cuida de quem trabalha na empresa: cadastro, papel, bloqueio e senha.
 type TeamHandler struct {
@@ -58,7 +62,9 @@ func (h *TeamHandler) HandleUsers(w http.ResponseWriter, r *http.Request) {
 			ErrorResponse(w, http.StatusBadRequest, "Pedido inválido")
 			return
 		}
-		h.create(w, r, tenantID, req.Name, req.Email, req.Role)
+		if role, ok := teamRole(w, req.Role); ok {
+			h.create(w, r, tenantID, req.Name, req.Email, role)
+		}
 	case http.MethodPut:
 		h.update(w, r, tenantID)
 	default:
@@ -66,48 +72,55 @@ func (h *TeamHandler) HandleUsers(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *TeamHandler) create(w http.ResponseWriter, r *http.Request, tenantID uuid.UUID, name, email, role string) {
-	name, email = strings.TrimSpace(name), strings.TrimSpace(email)
-	if address, err := mail.ParseAddress(email); name == "" || err != nil || address.Address != email {
-		ErrorResponse(w, http.StatusBadRequest, "Informe o nome e um e-mail válido.")
-		return
-	}
-	role, ok := teamRole(w, role)
-	if !ok {
-		return
-	}
-	// Conferir antes evita registrar a criação de quem já existe.
-	if _, err := h.store.GetUserByEmailGlobal(r.Context(), email); !errors.Is(err, database.ErrNotFound) {
-		if err != nil {
-			ErrorResponse(w, http.StatusInternalServerError, "Erro ao conferir o e-mail")
-			return
-		}
-		ErrorResponse(w, http.StatusConflict, "Já existe alguém com este e-mail.")
-		return
-	}
-	password, hash, until, err := newProvisionalPassword()
-	if err != nil {
-		ErrorResponse(w, http.StatusInternalServerError, "Erro ao gerar a senha provisória")
-		return
-	}
+// newUser é a única resposta que traz a senha provisória.
+type newUser struct {
+	*database.User
+	Password string `json:"provisional_password"`
+}
 
+func (h *TeamHandler) create(w http.ResponseWriter, r *http.Request, tenantID uuid.UUID, name, email, role string) {
+	created, status, problem := h.newUser(r, tenantID, strings.TrimSpace(name), strings.TrimSpace(email), role)
+	if created == nil {
+		ErrorResponse(w, status, problem)
+		return
+	}
+	JSONResponse(w, http.StatusCreated, created)
+}
+
+// newUser cria alguém com senha provisória; sem usuário, devolve o status e o motivo da recusa.
+func (h *TeamHandler) newUser(r *http.Request, tenantID uuid.UUID, name, email, role string) (*newUser, int, string) {
+	// Conferir antes evita registrar a criação de quem já existe.
+	if status, problem := h.checkNewUser(r, name, email); problem != "" {
+		return nil, status, problem
+	}
+	password, hash, until, err := auth.NewProvisionalPassword()
+	if err != nil {
+		return nil, http.StatusInternalServerError, "Erro ao gerar a senha provisória"
+	}
 	user := &database.User{ID: uuid.New(), TenantID: tenantID, Name: name, Email: email, PasswordHash: hash,
 		Role: role, Status: database.UserStatusActive, ProvisionalUntil: &until}
 	if h.record(r, audit.EventUserCreated, user, "role", role) != nil {
-		ErrorResponse(w, http.StatusServiceUnavailable, unrecorded)
-		return
+		return nil, http.StatusServiceUnavailable, unrecorded
 	}
 	if err := h.store.CreateUser(r.Context(), user); errors.Is(err, database.ErrAlreadyExists) {
-		ErrorResponse(w, http.StatusConflict, "Já existe alguém com este e-mail.")
-		return
+		return nil, http.StatusConflict, emailTaken
 	} else if err != nil {
-		ErrorResponse(w, http.StatusInternalServerError, "Erro ao criar o acesso")
-		return
+		return nil, http.StatusInternalServerError, "Erro ao criar o acesso"
 	}
-	JSONResponse(w, http.StatusCreated, struct {
-		*database.User
-		Password string `json:"provisional_password"`
-	}{user, password})
+	return &newUser{user, password}, http.StatusCreated, ""
+}
+
+func (h *TeamHandler) checkNewUser(r *http.Request, name, email string) (status int, problem string) {
+	if address, err := mail.ParseAddress(email); name == "" || err != nil || address.Address != email {
+		return http.StatusBadRequest, "Informe o nome e um e-mail válido."
+	}
+	switch _, err := h.store.GetUserByEmailGlobal(r.Context(), email); {
+	case err == nil:
+		return http.StatusConflict, emailTaken
+	case !errors.Is(err, database.ErrNotFound):
+		return http.StatusInternalServerError, "Erro ao conferir o e-mail"
+	}
+	return 0, ""
 }
 
 // update muda uma coisa por vez: status, papel ou senha.
@@ -172,7 +185,7 @@ func (h *TeamHandler) update(w http.ResponseWriter, r *http.Request, tenantID uu
 }
 
 func (h *TeamHandler) resetPassword(w http.ResponseWriter, r *http.Request, target *database.User, change database.AccessChange) {
-	password, hash, until, err := newProvisionalPassword()
+	password, hash, until, err := auth.NewProvisionalPassword()
 	if err != nil {
 		ErrorResponse(w, http.StatusInternalServerError, "Erro ao gerar a senha provisória")
 		return
@@ -210,6 +223,10 @@ func (h *TeamHandler) change(w http.ResponseWriter, r *http.Request, change data
 
 // record grava o evento com os nomes de quem fez e de quem sofreu; extra são pares chave e valor.
 func (h *TeamHandler) record(r *http.Request, event string, target *database.User, extra ...string) error {
+	if target.TenantID == uuid.Nil { // a cadeia de auditoria é por empresa; o master não tem uma
+		log.Printf("[Equipe] %s: %s por %s", event, target.ID, getClaims(r).UserID)
+		return nil
+	}
 	details := accessDetails(getClaims(r), target)
 	details["email"] = target.Email
 	for i := 0; i+1 < len(extra); i += 2 {

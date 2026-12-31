@@ -85,7 +85,7 @@ func (tt *teamTest) master() string {
 	tt.Helper()
 	token := loginAs(tt.T, tt.store, tt.cfg, uuid.Nil, database.RolePlatformProvider)
 	if err := tt.store.CreateBreakGlassGrant(context.Background(), &database.ProviderBreakGlassGrant{
-		TenantID: tt.tenant.ID, ProviderUserID: userOf(tt.T, tt.cfg, token),
+		TenantID: tt.tenant.ID, ProviderUserID: userOf(tt.T, tt.cfg, token), ApprovedByUserID: userOf(tt.T, tt.cfg, tt.admin),
 		Scope: database.BreakGlassScopeSupportDiagnostics, ExpiresAt: time.Now().Add(time.Hour),
 	}); err != nil {
 		tt.Fatal(err)

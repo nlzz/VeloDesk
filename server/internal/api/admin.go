@@ -1,28 +1,25 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
-	"velodesk-server/internal/auth"
-	"velodesk-server/internal/config"
 	"velodesk-server/internal/database"
 )
 
 // AdminHandler gerencia operações exclusivas de administração master (Super-Admin) e tenants
 type AdminHandler struct {
 	store database.Store
-	cfg   *config.Config
+	team  *TeamHandler
 }
 
 // NewAdminHandler inicializa o handler de administração
-func NewAdminHandler(store database.Store, cfg *config.Config) *AdminHandler {
-	return &AdminHandler{
-		store: store,
-		cfg:   cfg,
-	}
+func NewAdminHandler(store database.Store, team *TeamHandler) *AdminHandler {
+	return &AdminHandler{store: store, team: team}
 }
 
 // HandleAdminTenants gerencia a listagem e criação de empresas pelo Super-Admin
@@ -53,7 +50,6 @@ func (h *AdminHandler) HandleAdminTenants(w http.ResponseWriter, r *http.Request
 			Status       string `json:"status"`
 			AdminEmail   string `json:"admin_email"`
 			AdminName    string `json:"admin_name"`
-			AdminPass    string `json:"admin_password"`
 		}
 
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -66,6 +62,15 @@ func (h *AdminHandler) HandleAdminTenants(w http.ResponseWriter, r *http.Request
 		if req.Name == "" || req.Slug == "" {
 			ErrorResponse(w, http.StatusBadRequest, "Nome e slug da empresa são obrigatórios")
 			return
+		}
+
+		req.AdminEmail = strings.TrimSpace(req.AdminEmail)
+		req.AdminName = cmp.Or(strings.TrimSpace(req.AdminName), "Administrador "+req.Name)
+		if req.AdminEmail != "" {
+			if _, problem := h.team.checkNewUser(r, req.AdminName, req.AdminEmail); problem != "" {
+				ErrorResponse(w, http.StatusBadRequest, problem)
+				return
+			}
 		}
 
 		if req.PrimaryColor == "" {
@@ -93,28 +98,19 @@ func (h *AdminHandler) HandleAdminTenants(w http.ResponseWriter, r *http.Request
 			return
 		}
 
-		// Criação de Administrador Inicial se fornecido
-		if req.AdminEmail != "" && req.AdminPass != "" {
-			passHash, err := auth.HashPassword(req.AdminPass, auth.DefaultArgon2Params)
-			if err == nil {
-				adminName := req.AdminName
-				if adminName == "" {
-					adminName = "Administrador " + tenant.Name
-				}
-				adminUser := &database.User{
-					ID:           uuid.New(),
-					TenantID:     tenant.ID,
-					Name:         adminName,
-					Email:        req.AdminEmail,
-					PasswordHash: passHash,
-					Role:         database.RoleCompanyAdmin,
-					Status:       database.UserStatusActive,
-				}
-				_ = h.store.CreateUser(r.Context(), adminUser)
+		resp := struct {
+			*database.Tenant
+			AdminPassword string `json:"admin_password,omitempty"`
+		}{Tenant: tenant}
+		if req.AdminEmail != "" {
+			manager, status, problem := h.team.newUser(r, tenant.ID, req.AdminName, req.AdminEmail, database.RoleCompanyAdmin)
+			if manager == nil {
+				ErrorResponse(w, status, "Empresa criada, mas sem o gerente. "+problem+" Crie o gerente na aba Usuários.")
+				return
 			}
+			resp.AdminPassword = manager.Password
 		}
-
-		JSONResponse(w, http.StatusCreated, tenant)
+		JSONResponse(w, http.StatusCreated, resp)
 
 	default:
 		ErrorResponse(w, http.StatusMethodNotAllowed, "Método não permitido")
@@ -197,129 +193,124 @@ func (h *AdminHandler) HandleAdminTenantByID(w http.ResponseWriter, r *http.Requ
 	}
 }
 
-// HandleAdminUsers gerencia a listagem e criação de usuários (SUPERADMIN, ADMIN, TECHNICIAN)
+// HandleAdminUsers lista as contas e cria ou recupera só o que a empresa não consegue sozinha:
+// outro master, o primeiro gerente e a senha do único gerente. O resto da equipe é com o gerente.
 func (h *AdminHandler) HandleAdminUsers(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		tenantIDStr := r.URL.Query().Get("tenant_id")
 		var users []database.User
 		var err error
-
-		if tenantIDStr != "" {
-			if tid, parseErr := uuid.Parse(tenantIDStr); parseErr == nil {
-				users, err = h.store.ListUsers(r.Context(), tid)
-			} else {
+		if tenantIDStr := r.URL.Query().Get("tenant_id"); tenantIDStr != "" {
+			tenantID, parseErr := uuid.Parse(tenantIDStr)
+			if parseErr != nil {
 				ErrorResponse(w, http.StatusBadRequest, "tenant_id inválido")
 				return
 			}
+			users, err = h.store.ListUsers(r.Context(), tenantID)
 		} else {
 			users, err = h.store.ListAllUsers(r.Context())
 		}
-
 		if err != nil {
 			ErrorResponse(w, http.StatusInternalServerError, "Erro ao listar usuários")
 			return
 		}
-
-		// Sanitização: não retorna hashes de senha
-		type UserResponse struct {
-			ID        uuid.UUID `json:"id"`
-			TenantID  uuid.UUID `json:"tenant_id"`
-			Name      string    `json:"name"`
-			Email     string    `json:"email"`
-			Role      string    `json:"role"`
-			Status    string    `json:"status"`
-			CreatedAt string    `json:"created_at"`
+		if users == nil {
+			users = []database.User{}
 		}
-		respList := make([]UserResponse, 0, len(users))
-		for _, u := range users {
-			respList = append(respList, UserResponse{
-				ID:        u.ID,
-				TenantID:  u.TenantID,
-				Name:      u.Name,
-				Email:     u.Email,
-				Role:      u.Role,
-				Status:    u.Status,
-				CreatedAt: u.CreatedAt.Format("2006-01-02 15:04:05"),
-			})
-		}
-
-		JSONResponse(w, http.StatusOK, respList)
+		JSONResponse(w, http.StatusOK, users)
 
 	case http.MethodPost:
-		var req struct {
-			TenantID uuid.UUID `json:"tenant_id"`
-			Name     string    `json:"name"`
-			Email    string    `json:"email"`
-			Password string    `json:"password"`
-			Role     string    `json:"role"`
-			Status   string    `json:"status"`
-		}
+		h.createUser(w, r)
 
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			ErrorResponse(w, http.StatusBadRequest, "Payload inválido")
-			return
-		}
-
-		req.Name = strings.TrimSpace(req.Name)
-		req.Email = strings.TrimSpace(req.Email)
-		req.Role = strings.ToUpper(strings.TrimSpace(req.Role))
-
-		if req.Name == "" || req.Email == "" || req.Password == "" || req.Role == "" {
-			ErrorResponse(w, http.StatusBadRequest, "Nome, e-mail, senha e papel (role) são obrigatórios")
-			return
-		}
-
-		// Validação e normalização estrita dos 5 papéis canônicos (sem fallback silencioso)
-		normRole, ok := database.NormalizeRole(req.Role)
-		if !ok {
-			ErrorResponse(w, http.StatusBadRequest, "Papel (role) inválido")
-			return
-		}
-		req.Role = normRole
-
-		if req.Role == database.RolePlatformProvider {
-			req.TenantID = uuid.Nil
-		} else if req.TenantID == uuid.Nil {
-			ErrorResponse(w, http.StatusBadRequest, "tenant_id é obrigatório para usuários de tenant")
-			return
-		}
-
-		if req.Status == "" {
-			req.Status = database.UserStatusActive
-		}
-
-		passHash, err := auth.HashPassword(req.Password, auth.DefaultArgon2Params)
-		if err != nil {
-			ErrorResponse(w, http.StatusInternalServerError, "Falha ao gerar hash da senha")
-			return
-		}
-
-		user := &database.User{
-			ID:           uuid.New(),
-			TenantID:     req.TenantID,
-			Name:         req.Name,
-			Email:        req.Email,
-			PasswordHash: passHash,
-			Role:         req.Role,
-			Status:       req.Status,
-		}
-
-		if err := h.store.CreateUser(r.Context(), user); err != nil {
-			ErrorResponse(w, http.StatusBadRequest, "Usuário já existente ou erro ao salvar")
-			return
-		}
-
-		JSONResponse(w, http.StatusCreated, map[string]interface{}{
-			"id":        user.ID,
-			"tenant_id": user.TenantID,
-			"name":      user.Name,
-			"email":     user.Email,
-			"role":      user.Role,
-			"status":    user.Status,
-		})
+	case http.MethodPut:
+		h.resetManager(w, r)
 
 	default:
 		ErrorResponse(w, http.StatusMethodNotAllowed, "Método não permitido")
 	}
+}
+
+func (h *AdminHandler) createUser(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID uuid.UUID `json:"tenant_id"`
+		Name     string    `json:"name"`
+		Email    string    `json:"email"`
+		Role     string    `json:"role"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		ErrorResponse(w, http.StatusBadRequest, "Payload inválido")
+		return
+	}
+	role, ok := database.NormalizeRole(req.Role)
+	if !ok {
+		ErrorResponse(w, http.StatusBadRequest, "Papel (role) inválido")
+		return
+	}
+	switch role {
+	case database.RolePlatformProvider:
+		req.TenantID = uuid.Nil
+	case database.RoleCompanyAdmin:
+		if req.TenantID == uuid.Nil {
+			ErrorResponse(w, http.StatusBadRequest, "Escolha a empresa do gerente.")
+			return
+		}
+		if _, err := h.store.GetTenantByID(r.Context(), req.TenantID); err != nil {
+			ErrorResponse(w, http.StatusNotFound, "Empresa não encontrada")
+			return
+		}
+		if !h.withoutReadyManager(w, r, req.TenantID, uuid.Nil) {
+			return
+		}
+	default:
+		ErrorResponse(w, http.StatusForbidden, "O resto da equipe é criado pelo gerente da empresa.")
+		return
+	}
+	h.team.create(w, r, req.TenantID, req.Name, req.Email, role)
+}
+
+// resetManager dá senha provisória ao gerente quando ninguém na empresa pode ajudar.
+func (h *AdminHandler) resetManager(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		UserID uuid.UUID `json:"user_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		ErrorResponse(w, http.StatusBadRequest, "Payload inválido")
+		return
+	}
+	target, err := h.store.GetUserByIDGlobal(r.Context(), req.UserID)
+	if errors.Is(err, database.ErrNotFound) {
+		ErrorResponse(w, http.StatusNotFound, "Usuário não encontrado")
+		return
+	}
+	if err != nil {
+		ErrorResponse(w, http.StatusInternalServerError, "Erro ao carregar o usuário")
+		return
+	}
+	if target.TenantID == uuid.Nil {
+		ErrorResponse(w, http.StatusForbidden, "A senha de um master só é redefinida por comando no servidor.")
+		return
+	}
+	if !database.IsCompanyAdminRole(target.Role) || target.Status != database.UserStatusActive {
+		ErrorResponse(w, http.StatusConflict, "Aqui só se redefine a senha de um gerente ativo.")
+		return
+	}
+	if h.withoutReadyManager(w, r, target.TenantID, target.ID) {
+		h.team.resetPassword(w, r, target, database.AccessChange{TenantID: target.TenantID, TargetID: target.ID})
+	}
+}
+
+// withoutReadyManager exige que a empresa não tenha outro gerente ativo que já entrou. Se tiver, já respondeu.
+func (h *AdminHandler) withoutReadyManager(w http.ResponseWriter, r *http.Request, tenantID, except uuid.UUID) bool {
+	users, err := h.store.ListUsers(r.Context(), tenantID)
+	if err != nil {
+		ErrorResponse(w, http.StatusInternalServerError, "Erro ao carregar a equipe da empresa")
+		return false
+	}
+	for _, u := range users {
+		if u.ID != except && database.IsCompanyAdminRole(u.Role) && u.Status == database.UserStatusActive && u.ProvisionalUntil == nil {
+			ErrorResponse(w, http.StatusConflict, "Esta empresa já tem gerente. Peça a "+u.Name+".")
+			return false
+		}
+	}
+	return true
 }

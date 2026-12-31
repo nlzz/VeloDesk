@@ -1,7 +1,6 @@
 package api
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"log"
@@ -16,18 +15,9 @@ import (
 )
 
 const (
-	passwordPath        = "/api/v1/auth/password"
-	minPasswordLength   = 15 // NIST SP 800-63B-4: 15 quando a senha é o único fator
-	provisionalLifetime = 72 * time.Hour
+	passwordPath      = "/api/v1/auth/password"
+	minPasswordLength = 15 // NIST SP 800-63B-4: 15 quando a senha é o único fator
 )
-
-// newProvisionalPassword gera uma senha de 80 bits no formato ABCD-EFGH-IJKL-MNOP; os hífens fazem parte dela.
-func newProvisionalPassword() (password, hash string, until time.Time, err error) {
-	letters := rand.Text()
-	password = letters[:4] + "-" + letters[4:8] + "-" + letters[8:12] + "-" + letters[12:16]
-	hash, err = auth.HashPassword(password, auth.DefaultArgon2Params)
-	return password, hash, time.Now().UTC().Add(provisionalLifetime), err
-}
 
 // accessDetails identifica na auditoria quem fez e quem sofreu uma mudança de acesso.
 func accessDetails(actor *auth.JWTClaims, target *database.User) map[string]any {

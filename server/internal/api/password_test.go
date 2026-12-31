@@ -21,7 +21,7 @@ const newPassword = "umaSenhaBemLonga"
 // provisionalUser cria um técnico com senha provisória válida até until.
 func provisionalUser(t *testing.T, store database.Store, tenantID uuid.UUID, until time.Time) (email, password string) {
 	t.Helper()
-	password, hash, _, err := newProvisionalPassword()
+	password, hash, _, err := auth.NewProvisionalPassword()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,23 +47,6 @@ func tokenIn(t *testing.T, rr *httptest.ResponseRecorder) string {
 
 func changePassword(mux http.Handler, token, current, next string) *httptest.ResponseRecorder {
 	return call(mux, http.MethodPost, "/api/v1/auth/password", token, map[string]string{"current_password": current, "new_password": next})
-}
-
-func TestProvisionalPasswordFormat(t *testing.T) {
-	password, hash, until, err := newProvisionalPassword()
-	if err != nil {
-		t.Fatal(err)
-	}
-	blocks := strings.Split(password, "-")
-	if len(password) != 19 || len(blocks) != 4 || strings.ToUpper(password) != password {
-		t.Errorf("formato inesperado da provisória")
-	}
-	if ok, err := auth.VerifyPassword(password, hash); !ok || err != nil {
-		t.Errorf("o hash não confere: %v", err)
-	}
-	if left := time.Until(until); left < 71*time.Hour || left > 72*time.Hour {
-		t.Errorf("validade: %v", left)
-	}
 }
 
 func TestProvisionalPasswordOnlyOpensItsOwnChange(t *testing.T) {

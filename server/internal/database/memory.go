@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -164,7 +165,7 @@ func (s *MemoryStore) CreateUser(ctx context.Context, user *User) error {
 	defer s.mu.Unlock()
 
 	for _, u := range s.users {
-		if (u.TenantID == user.TenantID || u.TenantID == uuid.Nil || user.TenantID == uuid.Nil) && u.Email == user.Email {
+		if strings.EqualFold(u.Email, user.Email) {
 			return ErrAlreadyExists
 		}
 	}
@@ -187,7 +188,7 @@ func (s *MemoryStore) GetUserByEmail(ctx context.Context, tenantID uuid.UUID, em
 	defer s.mu.RUnlock()
 
 	for _, u := range s.users {
-		if u.TenantID == tenantID && u.Email == email {
+		if u.TenantID == tenantID && strings.EqualFold(u.Email, email) {
 			res := u
 			return &res, nil
 		}
@@ -200,7 +201,7 @@ func (s *MemoryStore) GetUserByEmailGlobal(ctx context.Context, email string) (*
 	defer s.mu.RUnlock()
 
 	for _, u := range s.users {
-		if u.Email == email {
+		if strings.EqualFold(u.Email, email) {
 			res := u
 			return &res, nil
 		}
