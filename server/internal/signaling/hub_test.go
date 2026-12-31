@@ -536,3 +536,99 @@ func TestEachCompanyDecidesOnTheSupportButton(t *testing.T) {
 		t.Fatal("aceitou uma empresa que não existe")
 	}
 }
+
+func TestSuspendedCompanyGetsNoNewSession(t *testing.T) {
+	st := newSessionTest(t)
+	ctx, tenant := context.Background(), st.device.TenantID
+	company := &database.ClientCompany{TenantID: tenant, Name: "Padaria", Slug: "padaria"}
+	if err := st.hub.store.CreateClientCompany(ctx, company); err != nil {
+		t.Fatal(err)
+	}
+	device := &database.Device{TenantID: tenant, AgentID: "987-654-321", Hostname: "caixa", TerminalProfile: database.TerminalProfileClientOnDemand, ClientCompanyID: &company.ID}
+	if err := st.hub.store.CreateDevice(ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	technician := func(email string, linked bool) *auth.JWTClaims {
+		user := &database.User{TenantID: tenant, Name: "T", Email: email, Role: database.RoleSupportAgent}
+		if err := st.hub.store.CreateUser(ctx, user); err != nil {
+			t.Fatal(err)
+		}
+		if linked {
+			if err := st.hub.store.AssignPortfolio(ctx, &database.PortfolioAssignment{TenantID: tenant, UserID: user.ID, ClientCompanyID: company.ID}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return &auth.JWTClaims{TenantID: tenant, UserID: user.ID, Name: user.Name, Role: user.Role}
+	}
+	linked, stranger := technician("in@alfa.com", true), technician("out@alfa.com", false)
+
+	customer := st.client(Identity{Device: device})
+	register := func() bool {
+		st.Helper()
+		st.send(customer, RegisterMessage{Type: TypeRegister, Hostname: "caixa"})
+		return next[RegisterAckMessage](st, customer).SupportEnabled
+	}
+	ask := func(user *auth.JWTClaims) *Client {
+		viewer := st.client(Identity{User: user})
+		st.send(viewer, ConnectRequestMessage{Type: TypeConnectRequest, TargetID: device.AgentID, Code: "042042"})
+		return viewer
+	}
+	status := func(value string) {
+		st.Helper()
+		company.Status = value
+		if err := st.hub.store.UpdateClientCompany(ctx, company); err != nil {
+			t.Fatal(err)
+		}
+		st.hub.PushSupportPolicy(ctx, tenant, company.ID)
+	}
+	register()
+	ongoing := ask(linked)
+	session := next[IncomingConnectionMessage](st, customer).SessionID
+	st.send(customer, ConsentMessage{Type: TypeConsentApproved, SessionID: session})
+	next[ConnectAckMessage](st, ongoing)
+
+	status(database.ClientCompanyStatusSuspended)
+	if next[SupportPolicyMessage](st, customer).Enabled {
+		t.Error("o botão continuou no computador da empresa suspensa")
+	}
+	st.nothingFor(st.agent, "a suspensão de uma empresa chegou a outra")
+	if st.hub.GetStats().ActiveSessions != 1 {
+		t.Error("suspender derrubou o atendimento em andamento")
+	}
+	for _, user := range []*auth.JWTClaims{linked, st.admin} {
+		if got := next[ConnectErrorMessage](st, ask(user)).Message; got != "O atendimento a esta empresa está suspenso. Fale com o gerente." {
+			t.Errorf("%s: %q", user.Role, got)
+		}
+	}
+	if got := next[ConnectErrorMessage](st, ask(stranger)).Message; !strings.Contains(got, "não encontrado ou está offline") {
+		t.Errorf("técnico sem vínculo descobriu a suspensão: %q", got)
+	}
+	st.nothingFor(customer, "um pedido novo chegou ao computador da empresa suspensa")
+
+	if register() {
+		t.Error("o botão voltou quando o computador reconectou")
+	}
+	st.send(customer, SupportRequestMessage{Type: TypeSupportRequest, Description: "ajuda"})
+	if next[SupportAckMessage](st, customer).Error == "" {
+		t.Error("aceitou pedido da empresa suspensa")
+	}
+	if err := st.hub.SetSupportEnabled(ctx, tenant, company.ID, true); err != nil || next[SupportPolicyMessage](st, customer).Enabled {
+		t.Errorf("religar o botão mostrou-o na empresa suspensa: %v", err)
+	}
+	status(database.ClientCompanyStatusActive)
+	if !next[SupportPolicyMessage](st, customer).Enabled {
+		t.Error("reativar não devolveu o botão")
+	}
+	// Reativar devolve a escolha anterior, não o botão.
+	if err := st.hub.SetSupportEnabled(ctx, tenant, company.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	company.SupportDisabled = true
+	next[SupportPolicyMessage](st, customer)
+	status(database.ClientCompanyStatusSuspended)
+	next[SupportPolicyMessage](st, customer)
+	status(database.ClientCompanyStatusActive)
+	if next[SupportPolicyMessage](st, customer).Enabled {
+		t.Error("reativar ligou um botão que estava desligado")
+	}
+}

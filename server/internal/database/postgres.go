@@ -179,6 +179,15 @@ func (p *PostgresStore) CountDevicesByTenant(ctx context.Context, tenantID uuid.
 }
 
 // Users
+// orExists troca a violação de um índice único por ErrAlreadyExists.
+func orExists(err error) error {
+	var pgErr *pq.Error
+	if errors.As(err, &pgErr) && pgErr.Code.Name() == "unique_violation" {
+		return ErrAlreadyExists
+	}
+	return err
+}
+
 const userColumns = `id, COALESCE(tenant_id, '00000000-0000-0000-0000-000000000000'), name, email, password_hash, role, COALESCE(status, 'ACTIVE'), mfa_secret, created_at, updated_at, token_version, provisional_until`
 
 // fields acompanha userColumns.
@@ -216,11 +225,7 @@ func (p *PostgresStore) CreateUser(ctx context.Context, user *User) error {
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		`, user.ID, uuid.NullUUID{UUID: user.TenantID, Valid: user.TenantID != uuid.Nil}, user.Name, user.Email, user.PasswordHash,
 			user.Role, user.Status, user.MFASecret, user.CreatedAt, user.UpdatedAt, user.ProvisionalUntil)
-		var pgErr *pq.Error
-		if errors.As(err, &pgErr) && pgErr.Code.Name() == "unique_violation" {
-			return ErrAlreadyExists
-		}
-		return err
+		return orExists(err)
 	}
 	if user.TenantID == uuid.Nil {
 		return insert(p.db.ExecContext)
@@ -428,11 +433,7 @@ func (p *PostgresStore) CreateDevice(ctx context.Context, device *Device) error 
 			device.TerminalProfile, device.ClientCompanyID, device.AssignedEmployeeUserID,
 			device.LastSeen, device.CreatedAt, device.UpdatedAt, device.SecretHash,
 		)
-		var pgErr *pq.Error
-		if errors.As(err, &pgErr) && pgErr.Code.Name() == "unique_violation" {
-			return ErrAlreadyExists
-		}
-		return err
+		return orExists(err)
 	})
 }
 

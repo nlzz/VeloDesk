@@ -46,14 +46,18 @@ func (h *EnrollmentHandler) HandleIssueLink(w http.ResponseWriter, r *http.Reque
 	}
 	claims := getClaims(r)
 
+	suspended := false
 	if req.ClientCompanyID != uuid.Nil {
-		if _, err := h.store.GetClientCompanyByID(r.Context(), claims.TenantID, req.ClientCompanyID); errors.Is(err, database.ErrNotFound) {
+		company, err := h.store.GetClientCompanyByID(r.Context(), claims.TenantID, req.ClientCompanyID)
+		if errors.Is(err, database.ErrNotFound) {
 			ErrorResponse(w, http.StatusNotFound, "Empresa-cliente não encontrada")
 			return
-		} else if err != nil {
+		}
+		if err != nil {
 			ErrorResponse(w, http.StatusInternalServerError, "Erro ao consultar empresa-cliente")
 			return
 		}
+		suspended = company.Status != database.ClientCompanyStatusActive
 	}
 	if canonicalRole(claims) == database.RoleSupportAgent {
 		allowed, err := h.store.HasActivePortfolioAssignment(r.Context(), claims.TenantID, claims.UserID, req.ClientCompanyID)
@@ -65,6 +69,10 @@ func (h *EnrollmentHandler) HandleIssueLink(w http.ResponseWriter, r *http.Reque
 			ErrorResponse(w, http.StatusForbidden, "Empresa-cliente fora da sua carteira")
 			return
 		}
+	}
+	if suspended {
+		ErrorResponse(w, http.StatusConflict, companySuspended)
+		return
 	}
 
 	expiresAt := time.Now().Add(enrollmentTTL)

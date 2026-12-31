@@ -32,15 +32,27 @@ func (h *Hub) handleSupportRequest(c *Client, raw []byte) {
 	c.SendJSON(SupportAckMessage{Type: TypeSupportAck, Error: reason})
 }
 
-// supportEnabled diz se a empresa do terminal usa o botão "Chamar o suporte". Na dúvida, não.
+// supportEnabled diz se a empresa do terminal usa o botão "Chamar o suporte" e não está suspensa. Na dúvida, não.
 func (h *Hub) supportEnabled(device *database.Device) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
 	defer cancel()
-	if device.ClientCompanyID != nil {
-		company, err := h.store.GetClientCompanyByID(ctx, device.TenantID, *device.ClientCompanyID)
-		return err == nil && !company.SupportDisabled
+	return h.companySupport(ctx, device.TenantID, companyOf(device))
+}
+
+// companyOf devolve a empresa-cliente do terminal, ou uuid.Nil para os computadores internos.
+func companyOf(device *database.Device) uuid.UUID {
+	if device.ClientCompanyID == nil {
+		return uuid.Nil
 	}
-	tenant, err := h.store.GetTenantByID(ctx, device.TenantID)
+	return *device.ClientCompanyID
+}
+
+func (h *Hub) companySupport(ctx context.Context, tenantID, companyID uuid.UUID) bool {
+	if companyID != uuid.Nil {
+		company, err := h.store.GetClientCompanyByID(ctx, tenantID, companyID)
+		return err == nil && !company.SupportDisabled && company.Status == database.ClientCompanyStatusActive
+	}
+	tenant, err := h.store.GetTenantByID(ctx, tenantID)
 	return err == nil && !tenant.SupportDisabled
 }
 
@@ -67,18 +79,20 @@ func (h *Hub) SetSupportEnabled(ctx context.Context, tenantID, companyID uuid.UU
 		}
 	}
 
+	h.PushSupportPolicy(ctx, tenantID, companyID)
+	return nil
+}
+
+// PushSupportPolicy diz a cada terminal conectado da empresa se o botão deve aparecer.
+func (h *Hub) PushSupportPolicy(ctx context.Context, tenantID, companyID uuid.UUID) {
+	enabled := h.companySupport(ctx, tenantID, companyID)
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	for _, agent := range h.agents {
-		var owner uuid.UUID
-		if agent.Device.ClientCompanyID != nil {
-			owner = *agent.Device.ClientCompanyID
-		}
-		if agent.Device.TenantID == tenantID && owner == companyID {
+		if agent.Device.TenantID == tenantID && companyOf(agent.Device) == companyID {
 			agent.SendJSON(SupportPolicyMessage{Type: TypeSupportPolicy, Enabled: enabled})
 		}
 	}
-	return nil
 }
 
 // openTicket devolve o motivo da recusa, ou vazio se o chamado entrou na fila.

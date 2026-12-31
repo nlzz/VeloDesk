@@ -68,6 +68,12 @@ func (s *MemoryStore) UpdateClientCompany(ctx context.Context, cc *ClientCompany
 	if !ok || existing.TenantID != cc.TenantID {
 		return ErrNotFound
 	}
+	for _, other := range s.clientCompanies {
+		if other.ID != cc.ID && other.TenantID == cc.TenantID &&
+			(strings.EqualFold(other.Name, strings.TrimSpace(cc.Name)) || strings.EqualFold(other.Slug, strings.TrimSpace(cc.Slug))) {
+			return ErrAlreadyExists
+		}
+	}
 	if cc.Name != "" {
 		existing.Name = strings.TrimSpace(cc.Name)
 	}

@@ -267,6 +267,18 @@ func (h *Hub) handleConnectRequest(c *Client, raw []byte) {
 	if err != nil && !errors.Is(err, database.ErrNotFound) {
 		log.Printf("[Signaling] Falha ao autorizar acesso ao terminal %s: %v", msg.TargetID, err)
 	}
+	if device != nil && device.ClientCompanyID != nil {
+		company, err := h.store.GetClientCompanyByID(ctx, device.TenantID, *device.ClientCompanyID)
+		if err != nil {
+			log.Printf("[Signaling] Falha ao conferir a empresa do terminal %s: %v", msg.TargetID, err)
+			refuse("Não foi possível conferir a empresa agora. Tente de novo.")
+			return
+		}
+		if company.Status != database.ClientCompanyStatusActive {
+			refuse("O atendimento a esta empresa está suspenso. Fale com o gerente.")
+			return
+		}
+	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()

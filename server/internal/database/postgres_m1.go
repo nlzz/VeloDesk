@@ -42,7 +42,7 @@ func (p *PostgresStore) CreateClientCompany(ctx context.Context, cc *ClientCompa
 		_, err := tx.ExecContext(ctx, query,
 			cc.ID, cc.TenantID, cc.Name, cc.Slug, cc.DocumentNumber, cc.DefaultConsentPolicy, cc.Status, cc.CreatedAt, cc.UpdatedAt,
 		)
-		return err
+		return orExists(err)
 	})
 }
 
@@ -82,7 +82,7 @@ func (p *PostgresStore) UpdateClientCompany(ctx context.Context, cc *ClientCompa
 			cc.DocumentNumber, cc.DefaultConsentPolicy, strings.ToUpper(cc.Status), cc.UpdatedAt, cc.SupportDisabled,
 		)
 		if err != nil {
-			return err
+			return orExists(err)
 		}
 		if rows, _ := res.RowsAffected(); rows == 0 {
 			return ErrNotFound

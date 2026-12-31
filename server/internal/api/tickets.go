@@ -139,6 +139,17 @@ func (h *TicketHandler) HandleTickets(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if clientCompanyID != nil && *clientCompanyID != uuid.Nil {
+			company, err := h.store.GetClientCompanyByID(r.Context(), tenantID, *clientCompanyID)
+			if err != nil {
+				ErrorResponse(w, http.StatusInternalServerError, "Erro ao consultar empresa-cliente")
+				return
+			}
+			if company.Status != database.ClientCompanyStatusActive {
+				ErrorResponse(w, http.StatusConflict, companySuspended)
+				return
+			}
+		}
 
 		ticket := &database.Ticket{
 			ID:              uuid.New(),

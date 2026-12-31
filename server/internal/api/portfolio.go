@@ -2,22 +2,30 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
 	"velodesk-server/internal/audit"
 	"velodesk-server/internal/database"
+	"velodesk-server/internal/signaling"
+)
+
+const (
+	companyTaken     = "Já existe uma empresa com este nome."
+	companySuspended = "Esta empresa está suspensa. Um gerente pode reativá-la em Configurações."
 )
 
 // PortfolioHandler gerencia empresas-clientes (client_companies) e carteiras de atendimento.
 type PortfolioHandler struct {
 	store    database.Store
 	auditMgr *audit.Manager
+	sigHub   *signaling.Hub
 }
 
-func NewPortfolioHandler(store database.Store, auditMgr *audit.Manager) *PortfolioHandler {
-	return &PortfolioHandler{store: store, auditMgr: auditMgr}
+func NewPortfolioHandler(store database.Store, auditMgr *audit.Manager, sigHub *signaling.Hub) *PortfolioHandler {
+	return &PortfolioHandler{store: store, auditMgr: auditMgr, sigHub: sigHub}
 }
 
 // HandleClientCompanies lista ou cria empresas-clientes do tenant.
@@ -93,8 +101,11 @@ func (h *PortfolioHandler) HandleClientCompanies(w http.ResponseWriter, r *http.
 			DefaultConsentPolicy: req.DefaultConsentPolicy,
 			Status:               database.ClientCompanyStatusActive,
 		}
-		if err := h.store.CreateClientCompany(r.Context(), cc); err != nil {
-			ErrorResponse(w, http.StatusBadRequest, "Empresa-cliente já existente ou dados inválidos")
+		if err := h.store.CreateClientCompany(r.Context(), cc); errors.Is(err, database.ErrAlreadyExists) {
+			ErrorResponse(w, http.StatusConflict, companyTaken)
+			return
+		} else if err != nil {
+			ErrorResponse(w, http.StatusInternalServerError, "Erro ao criar a empresa")
 			return
 		}
 
@@ -157,19 +168,24 @@ func (h *PortfolioHandler) HandleClientCompanyByID(w http.ResponseWriter, r *htt
 			ErrorResponse(w, http.StatusNotFound, "Empresa-cliente não encontrada")
 			return
 		}
+		previous := cc.Status
 		var req struct {
-			Name                 string `json:"name"`
-			Slug                 string `json:"slug"`
-			DocumentNumber       string `json:"document_number"`
-			DefaultConsentPolicy string `json:"default_consent_policy"`
-			Status               string `json:"status"`
+			Name                 *string `json:"name"`
+			Slug                 string  `json:"slug"`
+			DocumentNumber       string  `json:"document_number"`
+			DefaultConsentPolicy string  `json:"default_consent_policy"`
+			Status               string  `json:"status"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			ErrorResponse(w, http.StatusBadRequest, "Payload inválido")
 			return
 		}
-		if req.Name != "" {
-			cc.Name = req.Name
+		if req.Name != nil {
+			cc.Name = strings.TrimSpace(*req.Name)
+		}
+		if cc.Name == "" {
+			ErrorResponse(w, http.StatusBadRequest, "O nome da empresa não pode ficar em branco.")
+			return
 		}
 		if req.Slug != "" {
 			cc.Slug = req.Slug
@@ -187,18 +203,30 @@ func (h *PortfolioHandler) HandleClientCompanyByID(w http.ResponseWriter, r *htt
 		if req.Status != "" {
 			cc.Status = strings.ToUpper(req.Status)
 		}
+		if cc.Status != database.ClientCompanyStatusActive && cc.Status != database.ClientCompanyStatusSuspended {
+			ErrorResponse(w, http.StatusBadRequest, "Status inválido: use ACTIVE ou SUSPENDED.")
+			return
+		}
 
-		if err := h.store.UpdateClientCompany(r.Context(), cc); err != nil {
+		if err := h.store.UpdateClientCompany(r.Context(), cc); errors.Is(err, database.ErrAlreadyExists) {
+			ErrorResponse(w, http.StatusConflict, companyTaken)
+			return
+		} else if err != nil {
 			ErrorResponse(w, http.StatusInternalServerError, "Erro ao atualizar empresa-cliente")
 			return
+		}
+		if cc.Status != previous {
+			h.sigHub.PushSupportPolicy(r.Context(), tenantID, cc.ID)
 		}
 
 		if h.auditMgr != nil {
 			_, _ = h.auditMgr.RecordEvent(r.Context(), h.store, tenantID, audit.EventClientCompanyUpdated, map[string]interface{}{
 				"client_company_id":      cc.ID.String(),
+				"name":                   cc.Name,
 				"status":                 cc.Status,
 				"default_consent_policy": cc.DefaultConsentPolicy,
 				"actor_user_id":          claims.UserID.String(),
+				"actor_name":             claims.Name,
 			})
 		}
 
