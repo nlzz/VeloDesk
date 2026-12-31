@@ -1,6 +1,7 @@
 package signaling
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -238,19 +239,41 @@ func (h *Hub) handleConnectRequest(c *Client, raw []byte) {
 		})
 		return
 	}
-	device, err := h.deviceForUser(c.User, msg.TargetID)
+	h.mu.Lock()
+	if c.ID == "" {
+		c.ID = "viewer-" + uuid.New().String()[:8]
+	}
+	c.Role = RoleViewer
+	// Entra em viewers antes de o usuário ser lido: ou a leitura já vê um bloqueio, ou CutUser o tira daqui.
+	h.viewers[c.ID] = c
+	h.mu.Unlock()
+
+	refuse := func(message string) {
+		c.SendJSON(ConnectErrorMessage{Type: TypeConnectError, Message: message})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+	defer cancel()
+	user, err := h.currentUser(ctx, c.User)
+	if err != nil || user.MustChangePassword {
+		if err != nil && !errors.Is(err, auth.ErrInvalidToken) {
+			log.Printf("[Signaling] Falha ao conferir o login de %s: %v", c.ID, err)
+			refuse("Não foi possível conferir o seu acesso agora. Tente de novo.")
+			return
+		}
+		refuse(accessChanged)
+		return
+	}
+	device, err := h.deviceForUser(user, msg.TargetID)
 	if err != nil && !errors.Is(err, database.ErrNotFound) {
 		log.Printf("[Signaling] Falha ao autorizar acesso ao terminal %s: %v", msg.TargetID, err)
 	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-
-	if c.ID == "" {
-		c.ID = "viewer-" + uuid.New().String()[:8]
+	if h.viewers[c.ID] != c {
+		refuse(accessChanged)
+		return
 	}
-	c.Role = RoleViewer
-	h.viewers[c.ID] = c
 
 	var agent *Client
 	if device != nil {

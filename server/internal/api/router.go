@@ -21,7 +21,7 @@ func SetupRouter(
 	adminHandler := NewAdminHandler(store, cfg)
 	tenantHandler := NewTenantHandler(store, auditMgr)
 	portfolioHandler := NewPortfolioHandler(store, auditMgr)
-	breakGlassHandler := NewBreakGlassHandler(store, auditMgr)
+	breakGlassHandler := NewBreakGlassHandler(store, auditMgr, sigHub)
 	deviceHandler := NewDeviceHandler(store, sigHub)
 	enrollmentHandler := NewEnrollmentHandler(store, cfg, auditMgr)
 	ticketHandler := NewTicketHandler(store, auditMgr)
@@ -30,7 +30,7 @@ func SetupRouter(
 
 	// Middlewares base
 	tenantMiddleware := TenantMiddleware(store)
-	authMiddleware := AuthMiddleware(cfg.JWTSecret)
+	authMiddleware := AuthMiddleware(sigHub.AuthenticateUser)
 
 	// Grupos RBAC estritos (sem bypass silencioso para PLATFORM_PROVIDER)
 	providerOnly := RequireRoles(database.RolePlatformProvider)

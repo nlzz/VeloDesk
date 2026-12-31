@@ -12,7 +12,7 @@ func TestJWTGenerationAndValidation(t *testing.T) {
 	tenantID := uuid.New()
 	userID := uuid.New()
 
-	tokenStr, err := GenerateToken(secret, tenantID, userID, "Técnico Silva", "silva@alfa.com", "TECH_ATTENDED", 1*time.Hour)
+	tokenStr, err := GenerateToken(secret, tenantID, userID, "Técnico Silva", "silva@alfa.com", "TECH_ATTENDED", 0, 1*time.Hour)
 	if err != nil {
 		t.Fatalf("Erro ao gerar JWT: %v", err)
 	}
@@ -33,7 +33,7 @@ func TestJWTGenerationAndValidation(t *testing.T) {
 	}
 
 	// Valida expiração
-	expiredToken, err := GenerateToken(secret, tenantID, userID, "Expirado", "exp@alfa.com", "ADMIN", -1*time.Minute)
+	expiredToken, err := GenerateToken(secret, tenantID, userID, "Expirado", "exp@alfa.com", "ADMIN", 0, -1*time.Minute)
 	if err != nil {
 		t.Fatalf("Erro ao gerar token expirado: %v", err)
 	}

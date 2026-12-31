@@ -105,9 +105,16 @@ func (e *wsEnv) createUser(role, email string) uuid.UUID {
 	return user.ID
 }
 
+// userJWT devolve o login de um usuário; cria o que ainda não existe, porque o servidor o procura no banco.
 func (e *wsEnv) userJWT(tenantID, userID uuid.UUID, role string) string {
 	e.t.Helper()
-	token, err := auth.GenerateToken(e.cfg.JWTSecret, tenantID, userID, "U", "u@velodesk.test", role, time.Hour)
+	if _, err := e.store.GetUserByIDGlobal(context.Background(), userID); err != nil {
+		user := &database.User{ID: userID, TenantID: tenantID, Name: "U", Email: userID.String() + "@velodesk.test", Role: role}
+		if err := e.store.CreateUser(context.Background(), user); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	token, err := auth.GenerateToken(e.cfg.JWTSecret, tenantID, userID, "U", "u@velodesk.test", role, 0, time.Hour)
 	if err != nil {
 		e.t.Fatal(err)
 	}

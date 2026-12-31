@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log"
 	"net/http"
 	"reflect"
 	"strings"
@@ -157,7 +159,7 @@ func TenantMiddleware(store database.Store) func(http.Handler) http.Handler {
 }
 
 // AuthMiddleware valida o token JWT, normaliza seu papel e popula as claims no contexto.
-func AuthMiddleware(jwtSecret string) func(http.Handler) http.Handler {
+func AuthMiddleware(authenticate func(context.Context, string) (*auth.JWTClaims, error)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authHeader := r.Header.Get("Authorization")
@@ -167,18 +169,16 @@ func AuthMiddleware(jwtSecret string) func(http.Handler) http.Handler {
 			}
 
 			tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
-			claims, err := auth.ValidateToken(jwtSecret, tokenStr)
+			claims, err := authenticate(r.Context(), tokenStr)
+			if errors.Is(err, auth.ErrInvalidToken) {
+				ErrorResponse(w, http.StatusUnauthorized, "Sua sessão terminou. Entre de novo.")
+				return
+			}
 			if err != nil {
-				ErrorResponse(w, http.StatusUnauthorized, "Token inválido ou expirado")
+				log.Printf("[API] Falha ao conferir um login: %v", err)
+				ErrorResponse(w, http.StatusServiceUnavailable, "O servidor não conseguiu conferir o seu acesso. Tente de novo.")
 				return
 			}
-
-			norm, ok := database.NormalizeRole(claims.Role)
-			if !ok {
-				ErrorResponse(w, http.StatusForbidden, "Papel de usuário inválido")
-				return
-			}
-			claims.Role = norm
 
 			if tenantVal := r.Context().Value(ContextKeyTenant); tenantVal != nil {
 				tenant := tenantVal.(*database.Tenant)

@@ -1,6 +1,7 @@
 package database
 
 import (
+	"cmp"
 	"context"
 	"sort"
 	"strings"
@@ -282,18 +283,37 @@ func (s *MemoryStore) RevokeBreakGlassGrant(ctx context.Context, tenantID, grant
 	return nil
 }
 
-// UpdateUserStatus altera o status (ACTIVE/BLOCKED) de um usuário dentro do Tenant.
-func (s *MemoryStore) UpdateUserStatus(ctx context.Context, tenantID, userID uuid.UUID, status string) error {
+// ChangeUserAccess aplica uma mudança de acesso; ver AccessChange.
+func (s *MemoryStore) ChangeUserAccess(ctx context.Context, c AccessChange) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	u, ok := s.users[userID]
-	if !ok || u.TenantID != tenantID {
+	u, ok := s.users[c.TargetID]
+	if !ok || u.TenantID != c.TenantID {
 		return ErrNotFound
 	}
-	u.Status = strings.ToUpper(status)
-	u.UpdatedAt = time.Now().UTC()
-	s.users[userID] = u
+	if c.ActorID != uuid.Nil {
+		if actor, ok := s.users[c.ActorID]; !ok || actor.TenantID != c.TenantID || !c.allows(actor) {
+			return ErrStaleActor
+		}
+	}
+	now := time.Now().UTC()
+	u.Status = cmp.Or(c.Status, u.Status)
+	u.Role = cmp.Or(c.Role, u.Role)
+	if c.PasswordHash != "" {
+		u.PasswordHash, u.ProvisionalUntil = c.PasswordHash, c.ProvisionalUntil
+	}
+	u.TokenVersion++
+	u.UpdatedAt = now
+	s.users[u.ID] = u
+	if c.Role != "" && !IsSupportAgentRole(c.Role) {
+		for id, pa := range s.portfolios {
+			if pa.UserID == u.ID && pa.Status == PortfolioStatusActive {
+				pa.Status, pa.RevokedAt = PortfolioStatusRevoked, &now
+				s.portfolios[id] = pa
+			}
+		}
+	}
 	return nil
 }
 

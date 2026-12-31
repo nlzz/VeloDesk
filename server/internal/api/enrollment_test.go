@@ -36,6 +36,10 @@ func TestEnrollmentLinkFollowsRoleAndPortfolio(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	supportJWT, err := auth.GenerateToken(cfg.JWTSecret, tenant.ID, support.ID, "U", "u@alfa.com", support.Role, 0, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, role string
 		company    *uuid.UUID
@@ -51,9 +55,9 @@ func TestEnrollmentLinkFollowsRoleAndPortfolio(t *testing.T) {
 		{"auditor", database.RoleCorporateAuditor, nil, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			jwt, err := auth.GenerateToken(cfg.JWTSecret, tenant.ID, support.ID, "U", "u@alfa.com", tc.role, time.Hour)
-			if err != nil {
-				t.Fatal(err)
+			jwt := supportJWT
+			if tc.role != database.RoleSupportAgent {
+				jwt = loginAs(t, store, cfg, tenant.ID, tc.role)
 			}
 			body, _ := json.Marshal(map[string]any{"client_company_id": tc.company})
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/enrollment-links", bytes.NewReader(body))
@@ -107,11 +111,8 @@ func TestAgentDownloadRequiresValidLink(t *testing.T) {
 }
 
 func TestEmptyListsAreJSONArrays(t *testing.T) {
-	mux, _, cfg, tenant, user := setupTestServer(t)
-	jwt, err := auth.GenerateToken(cfg.JWTSecret, tenant.ID, user.ID, "U", "u@alfa.com", database.RoleCompanyAdmin, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mux, store, cfg, tenant, _ := setupTestServer(t)
+	jwt := loginAs(t, store, cfg, tenant.ID, database.RoleCompanyAdmin)
 	// O painel usa .length e .filter logo ao abrir; null derruba a tela de uma empresa nova.
 	for _, path := range []string{"devices", "groups", "tags", "tickets", "client-companies", "sessions"} {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/"+path, nil)

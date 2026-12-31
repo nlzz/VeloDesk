@@ -30,7 +30,11 @@ func newTestHub(t *testing.T, cfg *config.Config) (*Hub, *database.Device, *auth
 	if err := store.CreateDevice(context.Background(), device); err != nil {
 		t.Fatal(err)
 	}
-	admin := &auth.JWTClaims{TenantID: device.TenantID, UserID: uuid.New(), Role: database.RoleCompanyAdmin}
+	user := &database.User{TenantID: tenant.ID, Name: "Ana", Email: "ana@alfa.com", Role: database.RoleCompanyAdmin}
+	if err := store.CreateUser(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	admin := &auth.JWTClaims{TenantID: tenant.ID, UserID: user.ID, Name: user.Name, Role: user.Role}
 	return NewHub(cfg, store, audit.NewManager([]byte("k"))), device, admin
 }
 
@@ -51,7 +55,6 @@ func newSessionTest(t *testing.T) *sessionTest {
 		TurnURL:    "turn:turn.test:3478",
 		TurnTTL:    time.Hour,
 	})
-	admin.Name = "Ana"
 	st := &sessionTest{T: t, hub: hub, device: device, admin: admin}
 	st.agent = st.client(Identity{Device: device})
 	st.send(st.agent, RegisterMessage{Type: TypeRegister, Hostname: "host-pc"})
@@ -296,7 +299,11 @@ func TestOutsiderCannotEndSession(t *testing.T) {
 // masterTest troca o técnico pelo provedor da plataforma e devolve como liberar o acesso dele.
 func masterTest(t *testing.T) (*sessionTest, func(tenant uuid.UUID, scope string, ttl time.Duration) uuid.UUID) {
 	st := newSessionTest(t)
-	st.admin = &auth.JWTClaims{UserID: uuid.New(), Name: "Master", Role: database.RolePlatformProvider}
+	master := &database.User{Name: "Master", Email: "master@velodesk.test", Role: database.RolePlatformProvider}
+	if err := st.hub.store.CreateUser(context.Background(), master); err != nil {
+		t.Fatal(err)
+	}
+	st.admin = &auth.JWTClaims{UserID: master.ID, Name: master.Name, Role: master.Role}
 	return st, func(tenant uuid.UUID, scope string, ttl time.Duration) uuid.UUID {
 		grant := &database.ProviderBreakGlassGrant{TenantID: tenant, ProviderUserID: st.admin.UserID, Scope: scope, ExpiresAt: time.Now().Add(ttl)}
 		if err := st.hub.store.CreateBreakGlassGrant(context.Background(), grant); err != nil {

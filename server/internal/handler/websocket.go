@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -60,7 +61,10 @@ func (h *Handler) identify(r *http.Request) (signaling.Identity, error) {
 			}
 		}
 	}
-	claims, err := auth.ValidateToken(h.cfg.JWTSecret, tokenStr)
+	claims, err := h.hub.AuthenticateUser(r.Context(), tokenStr)
+	if err == nil && claims.MustChangePassword {
+		err = errors.New("a senha provisória ainda não foi trocada")
+	}
 	return signaling.Identity{User: claims}, err
 }
 

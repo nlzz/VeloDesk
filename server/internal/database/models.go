@@ -210,8 +210,33 @@ type User struct {
 	Role         string    `json:"role"`
 	Status       string    `json:"status,omitempty"` // ACTIVE, BLOCKED
 	MFASecret    string    `json:"-"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	// TokenVersion sobe a cada mudança de acesso e invalida os logins anteriores.
+	TokenVersion int `json:"-"`
+	// ProvisionalUntil só existe enquanto a senha provisória não foi trocada.
+	ProvisionalUntil *time.Time `json:"provisional_until,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+}
+
+// AccessChange muda papel, status ou senha de um usuário e invalida os logins dele. Campo vazio não muda.
+type AccessChange struct {
+	TenantID uuid.UUID // uuid.Nil: só alcança o master
+	TargetID uuid.UUID
+	// ActorID é quem pede. Com ele, a mudança só vale se o login do autor ainda valer e,
+	// quando o alvo é outra pessoa, se ele ainda for gerente.
+	ActorID      uuid.UUID
+	ActorVersion int
+	Status       string
+	Role         string
+	PasswordHash string
+	// ProvisionalUntil acompanha PasswordHash: nil torna a senha definitiva.
+	ProvisionalUntil *time.Time
+}
+
+// allows confere, com as linhas travadas, se o autor ainda pode fazer a mudança.
+func (c AccessChange) allows(actor User) bool {
+	return actor.Status == UserStatusActive && actor.TokenVersion == c.ActorVersion &&
+		(c.ActorID == c.TargetID || IsCompanyAdminRole(actor.Role))
 }
 
 // DeviceGroup organiza hierarquicamente as máquinas com escopo de perfil/carteira.

@@ -37,7 +37,7 @@ func TestM1RBACStrictIsolationAndBreakGlass(t *testing.T) {
 		if err := store.CreateUser(ctx, u); err != nil {
 			t.Fatalf("CreateUser %s: %v", email, err)
 		}
-		tok, err := auth.GenerateToken(cfg.JWTSecret, tid, u.ID, u.Name, u.Email, role, time.Hour)
+		tok, err := auth.GenerateToken(cfg.JWTSecret, tid, u.ID, u.Name, u.Email, role, 0, time.Hour)
 		if err != nil {
 			t.Fatalf("GenerateToken %s: %v", email, err)
 		}

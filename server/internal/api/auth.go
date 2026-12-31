@@ -106,7 +106,7 @@ func (h *AuthHandler) HandleTenantLogin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	token, err := auth.GenerateToken(h.cfg.JWTSecret, user.TenantID, user.ID, user.Name, user.Email, normRole, 24*time.Hour)
+	token, err := auth.GenerateToken(h.cfg.JWTSecret, user.TenantID, user.ID, user.Name, user.Email, normRole, user.TokenVersion, 24*time.Hour)
 	if err != nil {
 		ErrorResponse(w, http.StatusInternalServerError, "Falha ao gerar sessão")
 		return

@@ -7,15 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
-	"velodesk-server/internal/auth"
 	"velodesk-server/internal/database"
 )
 
 func TestOnlyTheManagerChangesTheSupportButton(t *testing.T) {
-	mux, store, cfg, tenant, user := setupTestServer(t)
+	mux, store, cfg, tenant, _ := setupTestServer(t)
 	ctx := context.Background()
 	other := &database.Tenant{Name: "Beta", Slug: "beta"}
 	if err := store.CreateTenant(ctx, other); err != nil {
@@ -30,13 +28,9 @@ func TestOnlyTheManagerChangesTheSupportButton(t *testing.T) {
 	}
 	do := func(method, role string, body any) *httptest.ResponseRecorder {
 		t.Helper()
-		jwt, err := auth.GenerateToken(cfg.JWTSecret, tenant.ID, user.ID, "U", "u@alfa.com", role, time.Hour)
-		if err != nil {
-			t.Fatal(err)
-		}
 		raw, _ := json.Marshal(body)
 		req := httptest.NewRequest(method, "/api/v1/support-button", bytes.NewReader(raw))
-		req.Header.Set("Authorization", "Bearer "+jwt)
+		req.Header.Set("Authorization", "Bearer "+loginAs(t, store, cfg, tenant.ID, role))
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, req)
 		return rr

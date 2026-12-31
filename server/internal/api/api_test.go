@@ -19,6 +19,11 @@ import (
 )
 
 func setupTestServer(t *testing.T) (*http.ServeMux, database.Store, *config.Config, *database.Tenant, *database.User) {
+	mux, store, cfg, tenant, user, _ := setupTestHub(t)
+	return mux, store, cfg, tenant, user
+}
+
+func setupTestHub(t *testing.T) (*http.ServeMux, database.Store, *config.Config, *database.Tenant, *database.User, *signaling.Hub) {
 	cfg := config.LoadConfig()
 	store := database.NewMemoryStore()
 	auditMgr := audit.NewManager([]byte(cfg.AuditMasterKey))
@@ -58,9 +63,24 @@ func setupTestServer(t *testing.T) (*http.ServeMux, database.Store, *config.Conf
 	}
 
 	mux := http.NewServeMux()
-	SetupRouter(mux, store, cfg, auditMgr, signaling.NewHub(cfg, store, auditMgr))
+	sigHub := signaling.NewHub(cfg, store, auditMgr)
+	SetupRouter(mux, store, cfg, auditMgr, sigHub)
 
-	return mux, store, cfg, tenant, user
+	return mux, store, cfg, tenant, user, sigHub
+}
+
+// loginAs cria um usuário com o papel pedido e devolve o login dele.
+func loginAs(t *testing.T, store database.Store, cfg *config.Config, tenantID uuid.UUID, role string) string {
+	t.Helper()
+	user := &database.User{TenantID: tenantID, Name: "U", Email: uuid.NewString() + "@alfa.com", Role: role}
+	if err := store.CreateUser(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	token, err := auth.GenerateToken(cfg.JWTSecret, tenantID, user.ID, user.Name, user.Email, role, 0, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
 }
 
 func TestAPILoginAndBranding(t *testing.T) {
@@ -141,7 +161,7 @@ func TestAPITicketsAndAuditTrail(t *testing.T) {
 	}
 
 	// Gera token direto para o técnico
-	token, err := auth.GenerateToken(cfg.JWTSecret, tenant.ID, user.ID, user.Name, user.Email, user.Role, 1*time.Hour)
+	token, err := auth.GenerateToken(cfg.JWTSecret, tenant.ID, user.ID, user.Name, user.Email, user.Role, 0, 1*time.Hour)
 	if err != nil {
 		t.Fatalf("Erro ao gerar token: %v", err)
 	}
@@ -198,10 +218,7 @@ func TestAPITicketsAndAuditTrail(t *testing.T) {
 		t.Fatalf("Esperava 403 Forbidden para técnico em /api/v1/audit/verify, obteve %d", techVerifyRR.Code)
 	}
 
-	adminToken, err := auth.GenerateToken(cfg.JWTSecret, tenant.ID, uuid.New(), "Admin Alfa", "admin@alfa.com", database.RoleCompanyAdmin, 1*time.Hour)
-	if err != nil {
-		t.Fatalf("Erro ao gerar token admin: %v", err)
-	}
+	adminToken := loginAs(t, store, cfg, tenant.ID, database.RoleCompanyAdmin)
 	verifyReq := httptest.NewRequest(http.MethodGet, "/api/v1/audit/verify", nil)
 	verifyReq.Header.Set("Authorization", "Bearer "+adminToken)
 	verifyReq.Header.Set("X-Tenant-Slug", tenant.Slug)
@@ -277,7 +294,7 @@ func TestSuperAdminAndAuthEndpoints(t *testing.T) {
 	}
 	_ = store.CreateUser(context.Background(), superAdmin)
 
-	superToken, err := auth.GenerateToken(cfg.JWTSecret, uuid.Nil, superAdmin.ID, superAdmin.Name, superAdmin.Email, superAdmin.Role, time.Hour)
+	superToken, err := auth.GenerateToken(cfg.JWTSecret, uuid.Nil, superAdmin.ID, superAdmin.Name, superAdmin.Email, superAdmin.Role, 0, time.Hour)
 	if err != nil {
 		t.Fatalf("Erro ao gerar token de super-admin: %v", err)
 	}

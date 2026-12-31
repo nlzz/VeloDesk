@@ -147,7 +147,7 @@ func (h *Hub) deviceForUser(user *auth.JWTClaims, agentID string) (*database.Dev
 
 // deviceForProvider procura entre os terminais conectados um cuja empresa liberou o provedor.
 // O provedor não tem tenant no token, e o mesmo código pode existir em mais de uma empresa.
-// shortcut: revogar a liberação não derruba uma sessão já aberta; avisar o hub quando isso for preciso.
+// Vencer a liberação não derruba uma sessão já aberta; revogá-la derruba (CutUser).
 func (h *Hub) deviceForProvider(ctx context.Context, user *auth.JWTClaims, agentID string) (*database.Device, error) {
 	var candidates []*database.Device
 	h.mu.RLock()

@@ -24,11 +24,14 @@ type JWTClaims struct {
 	Name     string    `json:"name"`
 	Email    string    `json:"email"`
 	Role     string    `json:"role"`
+	Version  int       `json:"ver"` // users.token_version de quando o login foi feito
+	// MustChangePassword vem do banco, nunca do token: a senha ainda é a provisória.
+	MustChangePassword bool `json:"-"`
 	jwt.RegisteredClaims
 }
 
 // GenerateToken cria um JWT assinado com HMAC-SHA256.
-func GenerateToken(secret string, tenantID, userID uuid.UUID, name, email, role string, ttl time.Duration) (string, error) {
+func GenerateToken(secret string, tenantID, userID uuid.UUID, name, email, role string, version int, ttl time.Duration) (string, error) {
 	now := time.Now().UTC()
 	claims := JWTClaims{
 		TenantID: tenantID,
@@ -36,6 +39,7 @@ func GenerateToken(secret string, tenantID, userID uuid.UUID, name, email, role 
 		Name:     name,
 		Email:    email,
 		Role:     role,
+		Version:  version,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID.String(),
 			IssuedAt:  jwt.NewNumericDate(now),

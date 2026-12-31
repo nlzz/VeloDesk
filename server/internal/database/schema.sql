@@ -273,6 +273,8 @@ ALTER TABLE devices ADD COLUMN IF NOT EXISTS secret_hash VARCHAR(64) NOT NULL DE
 -- Empresas com canal próprio de suporte escondem o botão do terminal; em tenants, vale para os internos.
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS support_disabled BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE client_companies ADD COLUMN IF NOT EXISTS support_disabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS provisional_until TIMESTAMP WITH TIME ZONE;
 
 -- Papel assumido por WithTenantTx. A conexão em si (dona do schema) precisa ser superusuário ou
 -- BYPASSRLS, porque as queries globais em postgres.go (login por e-mail, contagens) cruzam tenants.

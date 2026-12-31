@@ -12,6 +12,7 @@ var (
 	ErrAlreadyExists  = errors.New("recurso já cadastrado")
 	ErrTenantMismatch = errors.New("acesso negado: violação de isolamento por tenant")
 	ErrInvalidScope   = errors.New("configuração inválida de perfil de terminal ou empresa-cliente")
+	ErrStaleActor     = errors.New("quem pediu a mudança não pode mais fazê-la")
 )
 
 // Store define o contrato de persistência de dados do VeloDesk v2.1.
@@ -49,7 +50,7 @@ type Store interface {
 	GetUserByEmailGlobal(ctx context.Context, email string) (*User, error)
 	GetUserByID(ctx context.Context, tenantID, userID uuid.UUID) (*User, error)
 	GetUserByIDGlobal(ctx context.Context, userID uuid.UUID) (*User, error)
-	UpdateUserStatus(ctx context.Context, tenantID, userID uuid.UUID, status string) error
+	ChangeUserAccess(ctx context.Context, change AccessChange) error
 	ListUsers(ctx context.Context, tenantID uuid.UUID) ([]User, error)
 	ListAllUsers(ctx context.Context) ([]User, error)
 	CountUsers(ctx context.Context) (int, error)

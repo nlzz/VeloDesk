@@ -179,6 +179,26 @@ func (p *PostgresStore) CountDevicesByTenant(ctx context.Context, tenantID uuid.
 }
 
 // Users
+const userColumns = `id, COALESCE(tenant_id, '00000000-0000-0000-0000-000000000000'), name, email, password_hash, role, COALESCE(status, 'ACTIVE'), mfa_secret, created_at, updated_at, token_version, provisional_until`
+
+// fields acompanha userColumns.
+func (u *User) fields() []any {
+	return []any{&u.ID, &u.TenantID, &u.Name, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.MFASecret, &u.CreatedAt, &u.UpdatedAt, &u.TokenVersion, &u.ProvisionalUntil}
+}
+
+func scanUsers(rows *sql.Rows) ([]User, error) {
+	defer rows.Close()
+	var users []User
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(u.fields()...); err != nil {
+			return nil, err
+		}
+		users = append(users, u)
+	}
+	return users, rows.Err()
+}
+
 func (p *PostgresStore) CreateUser(ctx context.Context, user *User) error {
 	if user.ID == uuid.Nil {
 		user.ID = uuid.New()
@@ -192,22 +212,22 @@ func (p *PostgresStore) CreateUser(ctx context.Context, user *User) error {
 
 	if user.TenantID == uuid.Nil {
 		query := `
-			INSERT INTO users (id, tenant_id, name, email, password_hash, role, status, mfa_secret, created_at, updated_at)
-			VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, $9)
+			INSERT INTO users (id, tenant_id, name, email, password_hash, role, status, mfa_secret, created_at, updated_at, provisional_until)
+			VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		`
 		_, err := p.db.ExecContext(ctx, query,
-			user.ID, user.Name, user.Email, user.PasswordHash, user.Role, user.Status, user.MFASecret, user.CreatedAt, user.UpdatedAt,
+			user.ID, user.Name, user.Email, user.PasswordHash, user.Role, user.Status, user.MFASecret, user.CreatedAt, user.UpdatedAt, user.ProvisionalUntil,
 		)
 		return err
 	}
 
 	return p.WithTenantTx(ctx, user.TenantID, func(tx *sql.Tx) error {
 		query := `
-			INSERT INTO users (id, tenant_id, name, email, password_hash, role, status, mfa_secret, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			INSERT INTO users (id, tenant_id, name, email, password_hash, role, status, mfa_secret, created_at, updated_at, provisional_until)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		`
 		_, err := tx.ExecContext(ctx, query,
-			user.ID, user.TenantID, user.Name, user.Email, user.PasswordHash, user.Role, user.Status, user.MFASecret, user.CreatedAt, user.UpdatedAt,
+			user.ID, user.TenantID, user.Name, user.Email, user.PasswordHash, user.Role, user.Status, user.MFASecret, user.CreatedAt, user.UpdatedAt, user.ProvisionalUntil,
 		)
 		return err
 	})
@@ -216,9 +236,9 @@ func (p *PostgresStore) CreateUser(ctx context.Context, user *User) error {
 func (p *PostgresStore) GetUserByEmail(ctx context.Context, tenantID uuid.UUID, email string) (*User, error) {
 	var u User
 	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		query := `SELECT id, COALESCE(tenant_id, '00000000-0000-0000-0000-000000000000'), name, email, password_hash, role, COALESCE(status, 'ACTIVE'), mfa_secret, created_at, updated_at FROM users WHERE email = $1`
+		query := `SELECT ` + userColumns + ` FROM users WHERE email = $1`
 		row := tx.QueryRowContext(ctx, query, email)
-		return row.Scan(&u.ID, &u.TenantID, &u.Name, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.MFASecret, &u.CreatedAt, &u.UpdatedAt)
+		return row.Scan(u.fields()...)
 	})
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -230,11 +250,9 @@ func (p *PostgresStore) GetUserByEmail(ctx context.Context, tenantID uuid.UUID, 
 }
 
 func (p *PostgresStore) GetUserByEmailGlobal(ctx context.Context, email string) (*User, error) {
-	query := `SELECT id, COALESCE(tenant_id, '00000000-0000-0000-0000-000000000000'), name, email, password_hash, role, COALESCE(status, 'ACTIVE'), mfa_secret, created_at, updated_at FROM users WHERE LOWER(email) = LOWER($1)`
+	query := `SELECT ` + userColumns + ` FROM users WHERE LOWER(email) = LOWER($1)`
 	var u User
-	err := p.db.QueryRowContext(ctx, query, email).Scan(
-		&u.ID, &u.TenantID, &u.Name, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.MFASecret, &u.CreatedAt, &u.UpdatedAt,
-	)
+	err := p.db.QueryRowContext(ctx, query, email).Scan(u.fields()...)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, ErrNotFound
@@ -247,9 +265,9 @@ func (p *PostgresStore) GetUserByEmailGlobal(ctx context.Context, email string) 
 func (p *PostgresStore) GetUserByID(ctx context.Context, tenantID, userID uuid.UUID) (*User, error) {
 	var u User
 	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		query := `SELECT id, COALESCE(tenant_id, '00000000-0000-0000-0000-000000000000'), name, email, password_hash, role, COALESCE(status, 'ACTIVE'), mfa_secret, created_at, updated_at FROM users WHERE id = $1`
+		query := `SELECT ` + userColumns + ` FROM users WHERE id = $1`
 		row := tx.QueryRowContext(ctx, query, userID)
-		return row.Scan(&u.ID, &u.TenantID, &u.Name, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.MFASecret, &u.CreatedAt, &u.UpdatedAt)
+		return row.Scan(u.fields()...)
 	})
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -261,11 +279,9 @@ func (p *PostgresStore) GetUserByID(ctx context.Context, tenantID, userID uuid.U
 }
 
 func (p *PostgresStore) GetUserByIDGlobal(ctx context.Context, userID uuid.UUID) (*User, error) {
-	query := `SELECT id, COALESCE(tenant_id, '00000000-0000-0000-0000-000000000000'), name, email, password_hash, role, COALESCE(status, 'ACTIVE'), mfa_secret, created_at, updated_at FROM users WHERE id = $1`
+	query := `SELECT ` + userColumns + ` FROM users WHERE id = $1`
 	var u User
-	err := p.db.QueryRowContext(ctx, query, userID).Scan(
-		&u.ID, &u.TenantID, &u.Name, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.MFASecret, &u.CreatedAt, &u.UpdatedAt,
-	)
+	err := p.db.QueryRowContext(ctx, query, userID).Scan(u.fields()...)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, ErrNotFound
@@ -278,42 +294,24 @@ func (p *PostgresStore) GetUserByIDGlobal(ctx context.Context, userID uuid.UUID)
 func (p *PostgresStore) ListUsers(ctx context.Context, tenantID uuid.UUID) ([]User, error) {
 	var users []User
 	err := p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		query := `SELECT id, COALESCE(tenant_id, '00000000-0000-0000-0000-000000000000'), name, email, password_hash, role, COALESCE(status, 'ACTIVE'), mfa_secret, created_at, updated_at FROM users ORDER BY created_at DESC`
+		query := `SELECT ` + userColumns + ` FROM users ORDER BY created_at DESC`
 		rows, err := tx.QueryContext(ctx, query)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-
-		for rows.Next() {
-			var u User
-			if err := rows.Scan(&u.ID, &u.TenantID, &u.Name, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.MFASecret, &u.CreatedAt, &u.UpdatedAt); err != nil {
-				return err
-			}
-			users = append(users, u)
-		}
-		return rows.Err()
+		users, err = scanUsers(rows)
+		return err
 	})
 	return users, err
 }
 
 func (p *PostgresStore) ListAllUsers(ctx context.Context) ([]User, error) {
-	query := `SELECT id, COALESCE(tenant_id, '00000000-0000-0000-0000-000000000000'), name, email, password_hash, role, COALESCE(status, 'ACTIVE'), mfa_secret, created_at, updated_at FROM users ORDER BY created_at DESC`
+	query := `SELECT ` + userColumns + ` FROM users ORDER BY created_at DESC`
 	rows, err := p.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var users []User
-	for rows.Next() {
-		var u User
-		if err := rows.Scan(&u.ID, &u.TenantID, &u.Name, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.MFASecret, &u.CreatedAt, &u.UpdatedAt); err != nil {
-			return nil, err
-		}
-		users = append(users, u)
-	}
-	return users, rows.Err()
+	return scanUsers(rows)
 }
 
 func (p *PostgresStore) CountUsers(ctx context.Context) (int, error) {

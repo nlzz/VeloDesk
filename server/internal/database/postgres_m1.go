@@ -313,18 +313,63 @@ func (p *PostgresStore) RevokeBreakGlassGrant(ctx context.Context, tenantID, gra
 	})
 }
 
-// UpdateUserStatus altera o status (ACTIVE/BLOCKED) de um usuário dentro do Tenant.
-func (p *PostgresStore) UpdateUserStatus(ctx context.Context, tenantID, userID uuid.UUID, status string) error {
-	return p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE users SET status = $2, updated_at = NOW() WHERE id = $1`, userID, strings.ToUpper(status))
-		if err != nil {
-			return err
-		}
-		if rows, _ := res.RowsAffected(); rows == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+// ChangeUserAccess aplica uma mudança de acesso; ver AccessChange.
+func (p *PostgresStore) ChangeUserAccess(ctx context.Context, c AccessChange) error {
+	if c.TenantID != uuid.Nil {
+		return p.WithTenantTx(ctx, c.TenantID, func(tx *sql.Tx) error { return changeUserAccess(ctx, tx, c) })
+	}
+	// O master não tem empresa: nenhum tenant do RLS alcança a linha dele.
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := changeUserAccess(ctx, tx, c); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func changeUserAccess(ctx context.Context, tx *sql.Tx, c AccessChange) error {
+	tenant := uuid.NullUUID{UUID: c.TenantID, Valid: c.TenantID != uuid.Nil}
+	// Trava autor e alvo sempre na mesma ordem: de dois bloqueios cruzados, o segundo já lê o primeiro.
+	rows, err := tx.QueryContext(ctx, `SELECT `+userColumns+` FROM users
+		WHERE id IN ($1, $2) AND tenant_id IS NOT DISTINCT FROM $3 ORDER BY id FOR UPDATE`, c.TargetID, c.ActorID, tenant)
+	if err != nil {
+		return err
+	}
+	users, err := scanUsers(rows)
+	if err != nil {
+		return err
+	}
+	found, allowed := false, c.ActorID == uuid.Nil
+	for _, u := range users {
+		found = found || u.ID == c.TargetID
+		allowed = allowed || (u.ID == c.ActorID && c.allows(u))
+	}
+	if !found {
+		return ErrNotFound
+	}
+	if !allowed {
+		return ErrStaleActor
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE users SET
+			status = COALESCE(NULLIF($2::text, ''), status),
+			role = COALESCE(NULLIF($3::text, ''), role),
+			password_hash = COALESCE(NULLIF($4::text, ''), password_hash),
+			provisional_until = CASE WHEN $4::text = '' THEN provisional_until ELSE $5::timestamptz END,
+			token_version = token_version + 1,
+			updated_at = NOW()
+		WHERE id = $1
+	`, c.TargetID, c.Status, c.Role, c.PasswordHash, c.ProvisionalUntil); err != nil {
+		return err
+	}
+	if c.Role != "" && !IsSupportAgentRole(c.Role) {
+		_, err = tx.ExecContext(ctx, `UPDATE portfolio_assignments SET status = 'REVOKED', revoked_at = NOW() WHERE user_id = $1 AND status = 'ACTIVE'`, c.TargetID)
+	}
+	return err
 }
 
 // AppendAuditEventAtomic serializa leitura e inserção na cadeia por tenant via advisory lock transacional.

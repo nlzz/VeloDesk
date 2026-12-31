@@ -128,7 +128,7 @@ func (h *Hub) recordStart(s *Session) error {
 	return err
 }
 
-// recordEnd fecha o registro de uma sessão aprovada; by é o lado que encerrou ou caiu.
+// recordEnd fecha o registro de uma sessão aprovada; by é o lado que encerrou ou caiu, ou nil se o acesso foi cortado.
 // shortcut: se o servidor cair, a sessão fica ACTIVE no banco; fechar as órfãs no início se a lista passar a ser exibida.
 func (h *Hub) recordEnd(s *Session, by *Client) {
 	if !s.Approved {
@@ -139,8 +139,11 @@ func (h *Hub) recordEnd(s *Session, by *Client) {
 	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
 	defer cancel()
 
-	endedBy := "operator"
-	if by == s.Agent {
+	endedBy := accessRevoked
+	switch by {
+	case s.Viewer:
+		endedBy = "operator"
+	case s.Agent:
 		endedBy = "terminal"
 	}
 	tenantID, seconds := s.Agent.Device.TenantID, int(time.Since(s.StartedAt).Seconds())

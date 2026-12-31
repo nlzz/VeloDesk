@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"velodesk-server/internal/audit"
 	"velodesk-server/internal/database"
+	"velodesk-server/internal/signaling"
 )
 
 const (
@@ -20,11 +21,12 @@ const (
 type BreakGlassHandler struct {
 	store    database.Store
 	auditMgr *audit.Manager
+	sigHub   *signaling.Hub
 }
 
 // NewBreakGlassHandler inicializa o handler de governança break-glass.
-func NewBreakGlassHandler(store database.Store, auditMgr *audit.Manager) *BreakGlassHandler {
-	return &BreakGlassHandler{store: store, auditMgr: auditMgr}
+func NewBreakGlassHandler(store database.Store, auditMgr *audit.Manager, sigHub *signaling.Hub) *BreakGlassHandler {
+	return &BreakGlassHandler{store: store, auditMgr: auditMgr, sigHub: sigHub}
 }
 
 // HandleGrants lista ou cria concessões break-glass do tenant.
@@ -138,9 +140,20 @@ func (h *BreakGlassHandler) HandleGrantAction(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	grants, err := h.store.ListBreakGlassGrants(r.Context(), tenantID)
+	if err != nil {
+		ErrorResponse(w, http.StatusInternalServerError, "Erro ao carregar as liberações")
+		return
+	}
 	if err := h.store.RevokeBreakGlassGrant(r.Context(), tenantID, grantID); err != nil {
 		ErrorResponse(w, http.StatusNotFound, "Concessão break-glass não encontrada")
 		return
+	}
+	for _, g := range grants {
+		if g.ID == grantID && g.Scope == database.BreakGlassScopeSupportDiagnostics {
+			// shortcut: corta também os atendimentos do master em outras empresas; separar por empresa se ele atender várias ao mesmo tempo.
+			h.sigHub.CutUser(g.ProviderUserID)
+		}
 	}
 
 	if h.auditMgr != nil {

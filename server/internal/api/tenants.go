@@ -153,7 +153,7 @@ func (h *TenantHandler) HandleTenantUsers(w http.ResponseWriter, r *http.Request
 			ErrorResponse(w, http.StatusBadRequest, "user_id e status válido (ACTIVE/BLOCKED) são obrigatórios")
 			return
 		}
-		if err := h.store.UpdateUserStatus(r.Context(), tenantID, req.UserID, req.Status); err != nil {
+		if err := h.store.ChangeUserAccess(r.Context(), database.AccessChange{TenantID: tenantID, TargetID: req.UserID, Status: req.Status}); err != nil {
 			ErrorResponse(w, http.StatusNotFound, "Usuário não encontrado")
 			return
 		}
