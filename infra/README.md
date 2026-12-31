@@ -106,6 +106,24 @@ Para restaurar em um banco novo, suba o serviço primeiro, porque ele cria o pap
 docker exec -i "$db" pg_restore -U velodesk -d velodesk --clean --if-exists --exit-on-error < ARQUIVO.dump
 ```
 
-## 8. Atualizar e voltar atrás
+## 8. Recuperar o master
+
+Quem esquece a senha pede outra a um gerente; o único gerente de uma empresa pede ao master. A do master só sai pelo servidor, com `$srv` definido por `srv=$(docker ps -q -f label=com.docker.compose.project=velodesk_app -f label=com.docker.compose.service=velodesk-signaling)`:
+
+```bash
+docker exec "$srv" /app/velodesk-server reset-master-password EMAIL_DO_MASTER
+```
+
+A senha provisória aparece uma vez no terminal e vale 72 horas. O que o master tiver aberto cai na hora.
+
+## 9. Atualizar e voltar atrás
+
+Na versão com a página de Configurações, confira antes se há e-mails repetidos ou empresas com o mesmo nome (`$db` como no passo 7). As duas consultas têm de voltar vazias; se não, o servidor novo recusa a migração e não sobe:
+
+```bash
+docker exec "$db" psql -U velodesk -d velodesk -c "SELECT LOWER(email), COUNT(*) FROM users GROUP BY 1 HAVING COUNT(*) > 1" -c "SELECT tenant_id, LOWER(name), COUNT(*) FROM client_companies GROUP BY 1, 2 HAVING COUNT(*) > 1"
+```
+
+Quem já está no painel continua dentro. Se voltar à versão anterior, os dados ficam, mas ela não conhece senha provisória nem corta quem for bloqueado: um bloqueado que já entrou continua até o login vencer. Depois de atualizar, faça um atendimento de verdade com um segundo técnico.
 
 Rode o backup antes de cada deploy. O campo Branch do EasyPanel só aceita branch, não commit nem tag. Para voltar, crie uma a partir da versão anterior (`git push origin COMMIT:refs/heads/volta`), aponte o campo para ela e faça o deploy de novo.
