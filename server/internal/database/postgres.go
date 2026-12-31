@@ -5,11 +5,12 @@ import (
 	"database/sql"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 // PostgresStore gerencia operações no banco PostgreSQL com RLS forçado.
@@ -394,7 +395,7 @@ func (p *PostgresStore) ListTags(ctx context.Context, tenantID uuid.UUID) ([]Tag
 }
 
 // Devices
-func (p *PostgresStore) UpsertDevice(ctx context.Context, device *Device) error {
+func (p *PostgresStore) CreateDevice(ctx context.Context, device *Device) error {
 	if device.TerminalProfile == "" {
 		if device.ClientCompanyID != nil && *device.ClientCompanyID != uuid.Nil {
 			device.TerminalProfile = TerminalProfileClientOnDemand
@@ -425,26 +426,45 @@ func (p *PostgresStore) UpsertDevice(ctx context.Context, device *Device) error 
 			INSERT INTO devices (
 				id, tenant_id, group_id, agent_id, hostname, os_info, status,
 				terminal_profile, client_company_id, assigned_employee_user_id,
-				last_seen, created_at, updated_at
+				last_seen, created_at, updated_at, secret_hash
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-			ON CONFLICT (tenant_id, agent_id) DO UPDATE SET
-				hostname = EXCLUDED.hostname,
-				os_info = EXCLUDED.os_info,
-				status = EXCLUDED.status,
-				terminal_profile = EXCLUDED.terminal_profile,
-				client_company_id = EXCLUDED.client_company_id,
-				assigned_employee_user_id = EXCLUDED.assigned_employee_user_id,
-				last_seen = EXCLUDED.last_seen,
-				updated_at = EXCLUDED.updated_at
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		`
 		_, err := tx.ExecContext(ctx, query,
 			device.ID, device.TenantID, device.GroupID, device.AgentID, device.Hostname, device.OSInfo, device.Status,
 			device.TerminalProfile, device.ClientCompanyID, device.AssignedEmployeeUserID,
-			device.LastSeen, device.CreatedAt, device.UpdatedAt,
+			device.LastSeen, device.CreatedAt, device.UpdatedAt, device.SecretHash,
 		)
+		var pgErr *pq.Error
+		if errors.As(err, &pgErr) && pgErr.Code.Name() == "unique_violation" {
+			return ErrAlreadyExists
+		}
 		return err
 	})
+}
+
+// TouchDevice registra a última presença do terminal no /ws.
+func (p *PostgresStore) TouchDevice(ctx context.Context, tenantID, deviceID uuid.UUID, hostname string) error {
+	return p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE devices SET hostname = $2, last_seen = NOW() WHERE id = $1`, deviceID, hostname)
+		return err
+	})
+}
+
+// GetDeviceByIDGlobal autentica o terminal no /ws, quando o tenant ainda não é conhecido.
+func (p *PostgresStore) GetDeviceByIDGlobal(ctx context.Context, deviceID uuid.UUID) (*Device, error) {
+	var d Device
+	err := p.db.QueryRowContext(ctx, `
+		SELECT id, tenant_id, agent_id, hostname, terminal_profile, client_company_id, secret_hash
+		FROM devices WHERE id = $1
+	`, deviceID).Scan(&d.ID, &d.TenantID, &d.AgentID, &d.Hostname, &d.TerminalProfile, &d.ClientCompanyID, &d.SecretHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
 }
 
 func (p *PostgresStore) GetDeviceByID(ctx context.Context, tenantID, deviceID uuid.UUID) (*Device, error) {

@@ -11,6 +11,7 @@ import (
 	"velodesk-server/internal/config"
 	"velodesk-server/internal/database"
 	"velodesk-server/internal/hub"
+	"velodesk-server/internal/signaling"
 )
 
 var upgrader = websocket.Upgrader{
@@ -26,13 +27,15 @@ func SetupRouter(
 	cfg *config.Config,
 	realtimeHub *hub.RealtimeHub,
 	auditMgr *audit.Manager,
+	sigHub *signaling.Hub,
 ) {
 	authHandler := NewAuthHandler(store, cfg, auditMgr)
 	adminHandler := NewAdminHandler(store, cfg)
 	tenantHandler := NewTenantHandler(store, auditMgr)
 	portfolioHandler := NewPortfolioHandler(store, realtimeHub, auditMgr)
 	breakGlassHandler := NewBreakGlassHandler(store, auditMgr)
-	deviceHandler := NewDeviceHandler(store)
+	deviceHandler := NewDeviceHandler(store, sigHub)
+	enrollmentHandler := NewEnrollmentHandler(store, cfg, auditMgr)
 	ticketHandler := NewTicketHandler(store, realtimeHub, auditMgr, cfg.JWTSecret)
 	sessionHandler := NewSessionHandler(store, auditMgr)
 	auditHandler := NewAuditHandler(store, auditMgr)
@@ -84,6 +87,8 @@ func SetupRouter(
 
 	// 4. Dispositivos, Grupos e Tags (escopados por perfil e carteira)
 	mux.Handle("/api/v1/devices", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(deviceHandler.HandleDevices))))))
+	mux.Handle("/api/v1/devices/enrollment-links", authMiddleware(RequireRoles(database.RoleCompanyAdmin, database.RoleSupportAgent)(http.HandlerFunc(enrollmentHandler.HandleIssueLink))))
+	mux.HandleFunc("GET /download/{file}", enrollmentHandler.HandleDownload)
 	mux.Handle("/api/v1/devices/", tenantMiddleware(authMiddleware(companyAdminOrBreakGlass(bgSupport(http.HandlerFunc(deviceHandler.HandleDeviceTagAssign))))))
 	mux.Handle("/api/v1/groups", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(deviceHandler.HandleGroups))))))
 	mux.Handle("/api/v1/tags", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(deviceHandler.HandleTags))))))

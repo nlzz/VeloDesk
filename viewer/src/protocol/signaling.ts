@@ -11,8 +11,7 @@ export interface TURNCredentials {
 export interface ConnectRequestMessage {
   type: 'connect_request';
   target_id: string;
-  password_hash?: string;
-  operator_info?: string;
+  code: string;
 }
 
 export interface ConnectAckMessage {
@@ -51,6 +50,19 @@ export interface DisconnectMessage {
   reason?: string;
 }
 
+export interface AssistRequestMessage {
+  type: 'assist_request';
+  session_id: string;
+}
+
+/** Diagnóstico do computador do cliente, ou o motivo de não haver um */
+export interface AssistReportMessage {
+  type: 'assist_report';
+  session_id: string;
+  report?: string;
+  error?: string;
+}
+
 export interface HeartbeatMessage {
   type: 'ping' | 'pong';
 }
@@ -63,4 +75,6 @@ export type SignalingMessage =
   | WebRTCAnswerMessage
   | ICECandidateMessage
   | DisconnectMessage
+  | AssistRequestMessage
+  | AssistReportMessage
   | HeartbeatMessage;

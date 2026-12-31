@@ -52,6 +52,9 @@ pub enum InputMessage {
         /// Delta de rolagem vertical (negativo = baixo, positivo = cima)
         dy: i32,
     },
+    /// Solta tudo o que estiver pressionado: o operador saiu da tela remota
+    #[serde(rename = "ra")]
+    ReleaseAll,
 }
 
 impl InputMessage {

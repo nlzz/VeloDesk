@@ -61,7 +61,9 @@ type Store interface {
 	ListTags(ctx context.Context, tenantID uuid.UUID) ([]Tag, error)
 
 	// Devices
-	UpsertDevice(ctx context.Context, device *Device) error
+	CreateDevice(ctx context.Context, device *Device) error
+	TouchDevice(ctx context.Context, tenantID, deviceID uuid.UUID, hostname string) error
+	GetDeviceByIDGlobal(ctx context.Context, deviceID uuid.UUID) (*Device, error)
 	GetDeviceByID(ctx context.Context, tenantID, deviceID uuid.UUID) (*Device, error)
 	GetDeviceByAgentID(ctx context.Context, tenantID uuid.UUID, agentID string) (*Device, error)
 	ListDevices(ctx context.Context, tenantID uuid.UUID) ([]Device, error)

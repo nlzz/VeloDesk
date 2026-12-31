@@ -1,44 +1,41 @@
 package signaling
 
 import (
-	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
-	"math/big"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"velodesk-server/internal/audit"
 	"velodesk-server/internal/auth"
 	"velodesk-server/internal/config"
+	"velodesk-server/internal/database"
 )
 
 var jsonMarshal = json.Marshal
 
-// Session representa uma sessão WebRTC ativa entre um Host e um Viewer
-type Session struct {
-	ID        string
-	Agent     *Client
-	Viewer    *Client
-	CreatedAt time.Time
-}
-
 // Hub gerencia agentes registrados, visualizadores conectados e sessões ativas
 type Hub struct {
 	config    *config.Config
-	agents    map[string]*Client  // agent_id -> Client
-	viewers   map[string]*Client  // viewer_id -> Client
-	sessions  map[string]*Session // session_id -> Session
+	store     database.Store
+	auditMgr  *audit.Manager
+	agents    map[uuid.UUID]*Client // device_id -> Client
+	viewers   map[string]*Client    // viewer_id -> Client
+	sessions  map[string]*Session   // session_id -> Session
 	startTime time.Time
 	mu        sync.RWMutex
 }
 
 // NewHub instancia um novo Hub central de sinalização
-func NewHub(cfg *config.Config) *Hub {
+func NewHub(cfg *config.Config, store database.Store, auditMgr *audit.Manager) *Hub {
 	return &Hub{
 		config:    cfg,
-		agents:    make(map[string]*Client),
+		store:     store,
+		auditMgr:  auditMgr,
+		agents:    make(map[uuid.UUID]*Client),
 		viewers:   make(map[string]*Client),
 		sessions:  make(map[string]*Session),
 		startTime: time.Now(),
@@ -66,43 +63,45 @@ func (h *Hub) GetStats() Stats {
 	}
 }
 
+// IsOnline informa se o terminal tem uma conexão aberta agora.
+func (h *Hub) IsOnline(deviceID uuid.UUID) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.agents[deviceID] != nil
+}
+
 // UnregisterClient limpa referências do cliente ao desconectar
 func (h *Hub) UnregisterClient(c *Client) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	if c.Role == RoleAgent {
+		h.touch(c)
+	}
 
-	// Compara a conexão: após uma reconexão, o ID já pertence ao cliente novo.
-	if c.Role == RoleAgent && h.agents[c.ID] == c {
-		delete(h.agents, c.ID)
+	h.mu.Lock()
+	// Compara a conexão: após uma reconexão, o terminal já pertence ao cliente novo.
+	if c.Role == RoleAgent && h.agents[c.Device.ID] == c {
+		delete(h.agents, c.Device.ID)
 		log.Printf("[Signaling] Agente desconectado: ID %s", c.ID)
 	} else if c.Role == RoleViewer && c.ID != "" {
 		delete(h.viewers, c.ID)
 		log.Printf("[Signaling] Viewer desconectado: ID %s", c.ID)
 	}
-
-	// Se estava em uma sessão ativa, notifica o peer e destrói a sessão
-	if c.SessionID != "" {
-		if session, exists := h.sessions[c.SessionID]; exists {
-			var peer *Client
-			if c == session.Agent {
-				peer = session.Viewer
-			} else {
-				peer = session.Agent
-			}
-
-			if peer != nil {
-				peer.SendJSON(DisconnectMessage{
-					Type:      TypeDisconnect,
-					SessionID: session.ID,
-					Reason:    "peer_disconnected",
-				})
-				peer.SessionID = ""
-			}
-
-			delete(h.sessions, c.SessionID)
-			log.Printf("[Signaling] Sessão encerrada por desconexão: %s", session.ID)
+	var ended []*Session
+	for id, session := range h.sessions {
+		if session.peerOf(c) != nil {
+			delete(h.sessions, id)
+			ended = append(ended, session)
 		}
-		c.SessionID = ""
+	}
+	h.mu.Unlock()
+
+	for _, session := range ended {
+		session.peerOf(c).SendJSON(DisconnectMessage{
+			Type:      TypeDisconnect,
+			SessionID: session.ID,
+			Reason:    "peer_disconnected",
+		})
+		h.recordEnd(session, c)
+		log.Printf("[Signaling] Sessão encerrada por desconexão: %s", session.ID)
 	}
 }
 
@@ -121,6 +120,9 @@ func (h *Hub) HandleMessage(c *Client, raw []byte) {
 	case TypeConnectRequest:
 		h.handleConnectRequest(c, raw)
 
+	case TypeConsentApproved, TypeConsentDenied:
+		h.handleConsent(c, raw)
+
 	case TypeWebRTCOffer:
 		h.forwardToPeer(c, raw, TypeWebRTCOffer)
 
@@ -129,6 +131,12 @@ func (h *Hub) HandleMessage(c *Client, raw []byte) {
 
 	case TypeICECandidate:
 		h.forwardToPeer(c, raw, TypeICECandidate)
+
+	case TypeAssistRequest:
+		h.handleAssistRequest(c, raw)
+
+	case TypeAssistReport:
+		h.forwardToPeer(c, raw, TypeAssistReport)
 
 	case TypeDisconnect:
 		h.handleDisconnect(c, raw)
@@ -153,39 +161,62 @@ func (h *Hub) handleRegister(c *Client, raw []byte) {
 		return
 	}
 
-	agentID := msg.AgentID
-	if agentID == "" {
-		agentID = generateRandomAgentID()
+	var credential string
+	if c.Enrollment != nil && c.Device == nil {
+		device, cred, err := h.enroll(c.Enrollment, msg.Hostname)
+		if err != nil {
+			log.Printf("[Signaling] Cadastro de terminal recusado: %v", err)
+			reason := enrollRefusal("erro interno, tente novamente")
+			errors.As(err, &reason)
+			c.SendJSON(RegisterAckMessage{
+				Type:    TypeRegisterAck,
+				Status:  "error",
+				Message: "Cadastro recusado: " + reason.Error(),
+			})
+			return
+		}
+		c.Device, credential = device, cred
+	}
+	if c.Device == nil {
+		c.SendJSON(RegisterAckMessage{
+			Type:    TypeRegisterAck,
+			Status:  "error",
+			Message: "Esta conexão não pertence a um terminal cadastrado",
+		})
+		return
+	}
+	if msg.Hostname != "" {
+		c.Device.Hostname = msg.Hostname
 	}
 
 	h.mu.Lock()
-	c.ID = agentID
+	c.ID = c.Device.AgentID
 	c.Role = RoleAgent
-	c.Hostname = msg.Hostname
 	c.Version = msg.Version
-	c.PasswordHash = msg.PasswordHash
-	h.agents[agentID] = c
+	h.agents[c.Device.ID] = c
 	h.mu.Unlock()
+	h.touch(c)
 
 	turnCreds := auth.GenerateTURNCredentials(
 		h.config.TurnSecret,
 		h.config.StunURL,
 		h.config.TurnURL,
-		agentID,
+		c.ID,
 		h.config.TurnTTL,
 	)
 
 	c.SendJSON(RegisterAckMessage{
 		Type:            TypeRegisterAck,
 		Status:          "ok",
-		AgentID:         agentID,
+		AgentID:         c.ID,
+		Credential:      credential,
 		TURNCredentials: turnCreds,
 	})
 
-	log.Printf("[Signaling] Agente registrado: ID=%s, Host=%s, Versão=%s", agentID, msg.Hostname, msg.Version)
+	log.Printf("[Signaling] Agente registrado: ID=%s, Host=%s, Versão=%s", c.ID, c.Device.Hostname, msg.Version)
 }
 
-// handleConnectRequest processa pedido de conexão de um técnico (Viewer)
+// handleConnectRequest leva ao terminal o pedido de um técnico. Quem responde ao técnico é handleConsent.
 func (h *Hub) handleConnectRequest(c *Client, raw []byte) {
 	var msg ConnectRequestMessage
 	if err := json.Unmarshal(raw, &msg); err != nil {
@@ -194,6 +225,18 @@ func (h *Hub) handleConnectRequest(c *Client, raw []byte) {
 			Message: "Payload de conexão malformado",
 		})
 		return
+	}
+
+	if c.User == nil {
+		c.SendJSON(ConnectErrorMessage{
+			Type:    TypeConnectError,
+			Message: "Apenas usuários do painel podem iniciar sessões",
+		})
+		return
+	}
+	device, err := h.deviceForUser(c.User, msg.TargetID)
+	if err != nil && !errors.Is(err, database.ErrNotFound) {
+		log.Printf("[Signaling] Falha ao autorizar acesso ao terminal %s: %v", msg.TargetID, err)
 	}
 
 	h.mu.Lock()
@@ -205,8 +248,12 @@ func (h *Hub) handleConnectRequest(c *Client, raw []byte) {
 	c.Role = RoleViewer
 	h.viewers[c.ID] = c
 
-	agent, found := h.agents[msg.TargetID]
-	if !found {
+	var agent *Client
+	if device != nil {
+		agent = h.agents[device.ID]
+	}
+	// Mesma resposta para inexistente, offline e sem permissão: não revela quais códigos existem.
+	if agent == nil {
 		c.SendJSON(ConnectErrorMessage{
 			Type:    TypeConnectError,
 			Message: fmt.Sprintf("Agente com ID %s não encontrado ou está offline.", msg.TargetID),
@@ -214,51 +261,25 @@ func (h *Hub) handleConnectRequest(c *Client, raw []byte) {
 		return
 	}
 
-	// Validação de senha se o agente definiu hash de senha
-	if agent.PasswordHash != "" && agent.PasswordHash != msg.PasswordHash {
-		c.SendJSON(ConnectErrorMessage{
-			Type:    TypeConnectError,
-			Message: "Senha de acesso incorreta.",
-		})
-		return
+	for _, session := range h.sessions {
+		if session.Viewer == c {
+			c.SendJSON(ConnectErrorMessage{
+				Type:    TypeConnectError,
+				Message: "Já existe um pedido de acesso em andamento nesta conexão.",
+			})
+			return
+		}
 	}
 
-	sessionID := "sess_" + uuid.New().String()
-	session := &Session{
-		ID:        sessionID,
-		Agent:     agent,
-		Viewer:    c,
-		CreatedAt: time.Now(),
-	}
-
-	h.sessions[sessionID] = session
-	agent.SessionID = sessionID
-	c.SessionID = sessionID
-
-	turnCreds := auth.GenerateTURNCredentials(
-		h.config.TurnSecret,
-		h.config.StunURL,
-		h.config.TurnURL,
-		c.ID,
-		h.config.TurnTTL,
-	)
-
-	// Notifica o Host Agent da conexão entrante
+	session := &Session{ID: "sess_" + uuid.New().String(), Agent: agent, Viewer: c}
+	h.sessions[session.ID] = session
 	agent.SendJSON(IncomingConnectionMessage{
 		Type:         TypeIncomingConnection,
-		SessionID:    sessionID,
-		OperatorInfo: msg.OperatorInfo,
+		SessionID:    session.ID,
+		OperatorName: operatorName(c.User),
+		Code:         msg.Code,
 	})
-
-	// Confirma para o Viewer e entrega credenciais TURN
-	c.SendJSON(ConnectAckMessage{
-		Type:            TypeConnectAck,
-		SessionID:       sessionID,
-		TargetID:        msg.TargetID,
-		TURNCredentials: turnCreds,
-	})
-
-	log.Printf("[Signaling] Nova sessão iniciada: %s (Viewer %s -> Agent %s)", sessionID, c.ID, agent.ID)
+	log.Printf("[Signaling] Pedido de acesso %s: %s -> terminal %s", session.ID, c.ID, agent.ID)
 }
 
 // forwardToPeer encaminha mensagens WebRTC (Offer, Answer, Candidate) diretamente ao outro lado da sessão
@@ -272,22 +293,14 @@ func (h *Hub) forwardToPeer(c *Client, raw []byte, msgType string) {
 	}
 
 	h.mu.RLock()
-	session, exists := h.sessions[base.SessionID]
+	session := h.sessions[base.SessionID]
+	approved := session != nil && session.Approved
 	h.mu.RUnlock()
-
-	if !exists {
-		log.Printf("[Signaling] Sessão %s não encontrada para repasse de %s", base.SessionID, msgType)
+	if !approved {
+		log.Printf("[Signaling] Sessão %s inexistente ou não aprovada: %s descartada", base.SessionID, msgType)
 		return
 	}
-
-	var peer *Client
-	if c == session.Agent {
-		peer = session.Viewer
-	} else if c == session.Viewer {
-		peer = session.Agent
-	}
-
-	if peer != nil {
+	if peer := session.peerOf(c); peer != nil {
 		peer.enqueue(raw)
 	}
 }
@@ -300,38 +313,20 @@ func (h *Hub) handleDisconnect(c *Client, raw []byte) {
 	}
 
 	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	session, exists := h.sessions[msg.SessionID]
-	if !exists {
+	session := h.sessions[msg.SessionID]
+	// Quem não participa da sessão não pode encerrá-la.
+	if session == nil || session.peerOf(c) == nil {
+		h.mu.Unlock()
 		return
 	}
+	delete(h.sessions, session.ID)
+	h.mu.Unlock()
 
-	var peer *Client
-	if c == session.Agent {
-		peer = session.Viewer
-	} else {
-		peer = session.Agent
-	}
-
-	if peer != nil {
-		peer.SendJSON(DisconnectMessage{
-			Type:      TypeDisconnect,
-			SessionID: msg.SessionID,
-			Reason:    msg.Reason,
-		})
-		peer.SessionID = ""
-	}
-
-	c.SessionID = ""
-	delete(h.sessions, msg.SessionID)
-	log.Printf("[Signaling] Sessão %s encerrada amigavelmente por %s", msg.SessionID, c.ID)
-}
-
-// generateRandomAgentID gera um ID numérico de 9 dígitos no formato 123-456-789
-func generateRandomAgentID() string {
-	n1, _ := rand.Int(rand.Reader, big.NewInt(900))
-	n2, _ := rand.Int(rand.Reader, big.NewInt(900))
-	n3, _ := rand.Int(rand.Reader, big.NewInt(900))
-	return fmt.Sprintf("%03d-%03d-%03d", n1.Int64()+100, n2.Int64()+100, n3.Int64()+100)
+	session.peerOf(c).SendJSON(DisconnectMessage{
+		Type:      TypeDisconnect,
+		SessionID: session.ID,
+		Reason:    msg.Reason,
+	})
+	h.recordEnd(session, c)
+	log.Printf("[Signaling] Sessão %s encerrada por %s", session.ID, c.ID)
 }

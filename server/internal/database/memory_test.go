@@ -48,7 +48,7 @@ func TestMemoryStoreTenantIsolation(t *testing.T) {
 		Hostname: "PC-Alfa-01",
 		Status:   "ONLINE",
 	}
-	if err := store.UpsertDevice(ctx, devA); err != nil {
+	if err := store.CreateDevice(ctx, devA); err != nil {
 		t.Fatalf("Erro ao inserir Device A: %v", err)
 	}
 
@@ -59,7 +59,7 @@ func TestMemoryStoreTenantIsolation(t *testing.T) {
 		Hostname: "PC-Beta-01",
 		Status:   "ONLINE",
 	}
-	if err := store.UpsertDevice(ctx, devB); err != nil {
+	if err := store.CreateDevice(ctx, devB); err != nil {
 		t.Fatalf("Erro ao inserir Device B: %v", err)
 	}
 

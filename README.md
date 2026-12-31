@@ -12,7 +12,7 @@ O projeto é dividido em **4 subprojetos independentes** mais uma **camada de ad
 
 ```text
 VeloDesk/
-├── agent/              # Host Agent (Rust v1.0.0) — captura WGC/DXGI, encoder H.264 MFT, SendInput, UAC/Service
+├── agent/              # Host Agent (Rust v1.0.0) — captura DXGI, encoder H.264 MFT, SendInput, UAC/Service
 ├── server/             # Enterprise Hub & Signaling Server (Go 1.26) — API REST, RLS, WS Signaling, Hub
 │   └── web/            # Bundle estático sincronizado a partir de viewer/dist (servido pelo binário Go)
 ├── viewer/             # Client Viewer & Dashboard (React/Vite v2.0.0 + Tauri v2.0.0)
@@ -33,7 +33,7 @@ VeloDesk/
 
 | Componente | Versão | Stack |
 | :--- | :--- | :--- |
-| `velodesk-agent` | `1.0.0` | Rust (Windows WGC/DXGI, MFT H.264, WebRTC, Windows Service) |
+| `velodesk-agent` | `1.0.0` | Rust (Windows DXGI, MFT H.264, WebRTC, Windows Service) |
 | `velodesk-server` | `2.0.0` | Go `1.26+` (HTTP/WS, PostgreSQL RLS, JWT, Argon2id, Audit HMAC) |
 | `velodesk-viewer` | `2.0.0` | React 18, TypeScript, Vite 6, Tailwind, Tauri v2 (`2.0.0`) |
 | `infra` | `v2.0` | Docker Compose (PostgreSQL 16, Coturn STUN/TURN) |
@@ -47,7 +47,7 @@ O VeloDesk suporta dois modos de execução sincronizados pelo mesmo código-fon
 ### Modo A — VPS / Docker (Canônico)
 * Arquivo: [infra/docker-compose.yml](infra/docker-compose.yml) (ou [docker-compose.yml](docker-compose.yml) na raiz, que o inclui).
 * O binário Go (`velodesk-server`) escuta diretamente em `:8080`, serve `server/web/`, `/api/*`, `/ws` e `/ws/hub`.
-* Serviços auxiliares: `postgres` (só na rede interna) e `coturn` (`3478/tcp+udp`, `49152-65535/udp`).
+* Serviços auxiliares: `postgres` (só na rede interna) e `coturn` (`3478/tcp+udp`, `50000-50999/udp`). Roteiro em [infra/README.md](infra/README.md).
 
 ### Modo B — StayCloud PaaS (Node + Binário Go)
 * Arquivo: [server.js](server.js) + [package.json](package.json) raiz (`npm start`).
@@ -70,7 +70,7 @@ Ao atualizar código Go em `server/` para deploy na StayCloud PaaS, recompile ta
 ```powershell
 cd server
 $env:CGO_ENABLED="0"; $env:GOOS="linux"; $env:GOARCH="amd64"
-go build -ldflags="-w -s" -o ../bin/velodesk-server-linux ./cmd/server/main.go
+go build -trimpath -ldflags="-w -s" -o ../bin/velodesk-server-linux ./cmd/server/main.go
 ```
 
 ---
@@ -82,6 +82,7 @@ Veja o template completo em [infra/.env.example](infra/.env.example).
 * `PORT` — Porta HTTP/WS pública (padrão `8080`).
 * `DATABASE_URL` — URL do PostgreSQL com RLS (se vazia, opera com `MemoryStore`).
 * `JWT_SECRET` / `AUDIT_MASTER_KEY` / `TURN_SECRET` — Obrigatórias, sem valor padrão: o servidor não inicia sem elas. Gere com `openssl rand -hex 32`.
+* `AGENT_BINARY` — Executável entregue pelos links de cadastro (padrão `./agent/velodesk-agent.exe`).
 * `ADMIN_INITIAL_PASSWORD` — Senha de `admin@velodesk.com`, exigida apenas quando ainda não há usuários.
 * `TURN_REALM`, `STUN_URL`, `TURN_URL`, `TURN_TTL_SECONDS` — Configuração STUN/TURN efêmera (HMAC-SHA1).
 

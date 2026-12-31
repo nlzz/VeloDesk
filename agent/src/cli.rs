@@ -39,10 +39,8 @@ pub struct CliOptions {
     pub command: CliCommand,
     /// URL do servidor de sinalização (opcional)
     pub server_url: Option<String>,
-    /// ID customizado do agente (opcional)
-    pub agent_id: Option<String>,
-    /// Hash de senha para sinalização (opcional)
-    pub password_hash: Option<String>,
+    /// Token de cadastro do terminal (opcional; normalmente vem no nome do executável)
+    pub enrollment_token: Option<String>,
     /// Taxa de quadros alvo por segundo (FPS)
     pub target_fps: Option<u32>,
     /// Taxa de bits alvo em bps
@@ -58,8 +56,7 @@ impl Default for CliOptions {
         Self {
             command: CliCommand::RunAgent,
             server_url: None,
-            agent_id: None,
-            password_hash: None,
+            enrollment_token: None,
             target_fps: None,
             target_bitrate: None,
             desktop: None,
@@ -136,20 +133,12 @@ where
                     anyhow::bail!("O parâmetro '--server' requer a URL do servidor.");
                 }
             }
-            "--id" => {
+            "--enroll" => {
                 if i + 1 < args_vec.len() {
-                    options.agent_id = Some(args_vec[i + 1].clone());
+                    options.enrollment_token = Some(args_vec[i + 1].clone());
                     i += 2;
                 } else {
-                    anyhow::bail!("O parâmetro '--id' requer o identificador de 9 dígitos.");
-                }
-            }
-            "--password" | "-p" => {
-                if i + 1 < args_vec.len() {
-                    options.password_hash = Some(args_vec[i + 1].clone());
-                    i += 2;
-                } else {
-                    anyhow::bail!("O parâmetro '--password' requer o hash de senha.");
+                    anyhow::bail!("O parâmetro '--enroll' requer o token de cadastro.");
                 }
             }
             "--fps" => {
@@ -196,14 +185,6 @@ where
                 options.server_url = Some(other.trim_start_matches("--server=").to_string());
                 i += 1;
             }
-            other if other.starts_with("--id=") => {
-                options.agent_id = Some(other.trim_start_matches("--id=").to_string());
-                i += 1;
-            }
-            other if other.starts_with("--password=") => {
-                options.password_hash = Some(other.trim_start_matches("--password=").to_string());
-                i += 1;
-            }
             other if other.starts_with("--desktop=") => {
                 options.desktop = Some(other.trim_start_matches("--desktop=").to_string());
                 i += 1;
@@ -234,8 +215,7 @@ pub fn print_help() {
     println!();
     println!("Opções de Execução Direta / Interativa:");
     println!("  --server, -s <URL>      URL WebSocket do servidor de sinalização (padrão: ws://127.0.0.1:8080/ws)");
-    println!("  --id <ID>               Identificador de 9 dígitos customizado (ex: 832-192-041)");
-    println!("  --password, -p <HASH>   Hash SHA-256 de autenticação com o servidor");
+    println!("  --enroll <TOKEN>        Cadastra este terminal com o token gerado no painel");
     println!("  --fps <NUM>             Taxa de quadros por segundo alvo (padrão: 60)");
     println!("  --bitrate <NUM>         Taxa de bits alvo em bps (padrão: 4000000 = 4 Mbps)");
     println!(
@@ -292,8 +272,8 @@ mod tests {
             "velodesk-agent",
             "--server",
             "wss://signaling.velodesk.com/ws",
-            "--id",
-            "111-222-333",
+            "--enroll",
+            "abc234",
             "--fps",
             "120",
             "--bitrate",
@@ -308,7 +288,7 @@ mod tests {
             opts.server_url,
             Some("wss://signaling.velodesk.com/ws".to_string())
         );
-        assert_eq!(opts.agent_id, Some("111-222-333".to_string()));
+        assert_eq!(opts.enrollment_token, Some("abc234".to_string()));
         assert_eq!(opts.target_fps, Some(120));
         assert_eq!(opts.target_bitrate, Some(6_000_000));
         assert_eq!(opts.desktop, Some("winsta0\\winlogon".to_string()));

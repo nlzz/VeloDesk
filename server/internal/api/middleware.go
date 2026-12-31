@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/google/uuid"
@@ -23,6 +24,10 @@ const (
 
 // JSONResponse envia resposta em JSON com código de status HTTP.
 func JSONResponse(w http.ResponseWriter, status int, data interface{}) {
+	// Uma lista vazia do banco é um slice nil, que viraria null no JSON.
+	if v := reflect.ValueOf(data); v.Kind() == reflect.Slice && v.IsNil() {
+		data = []struct{}{}
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(data)

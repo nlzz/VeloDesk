@@ -3,31 +3,29 @@
 pub mod datachannel;
 pub mod stream;
 
-use crate::capture::ScreenCapturer;
-use crate::encoder::VideoEncoder;
 use crate::input::InputInjector;
 use crate::protocol::signaling::{ICECandidateMessage, ICEServer};
-use datachannel::DataChannelDispatcher;
-use rtc::data_channel::RTCDataChannelInit;
-use rtc::interceptor::Registry;
+use datachannel::RemoteInput;
+use rtc::interceptor::{Registry, Slot};
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::configuration::interceptor_registry::register_default_interceptors;
 use rtc::peer_connection::configuration::media_engine::{MediaEngine, MIME_TYPE_H264};
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
 use rtc::peer_connection::sdp::RTCSessionDescription;
-use rtc::peer_connection::transport::{RTCIceCandidateInit, RTCIceServer};
+use rtc::peer_connection::transport::{RTCIceCandidate, RTCIceCandidateInit, RTCIceServer};
+use rtc::rtp::packetizer::new_packetizer;
+use rtc::rtp::sequence::new_random_sequencer;
 use rtc::rtp_transceiver::rtp_sender::{
     RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
     RtpCodecKind,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
-use stream::VideoStreamer;
+use stream::{KeyframeRequests, StreamControl, VideoStreamer, CLOCK_RATE};
 use thiserror::Error;
-use tokio::sync::{mpsc, Mutex};
-use webrtc::data_channel::DataChannel;
-use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
+use tokio::sync::mpsc;
+use webrtc::media_stream::track_local::static_rtp::TrackLocalStaticRTP;
 use webrtc::media_stream::track_local::TrackLocal;
 use webrtc::peer_connection::{
     PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCIceGatheringState,
@@ -46,9 +44,19 @@ pub enum WebRtcError {
     /// Falha ao adicionar candidato ICE
     #[error("Falha ao processar candidato ICE: {0}")]
     IceCandidateFailed(String),
-    /// Trilha de vídeo não configurada
-    #[error("Trilha de vídeo não configurada")]
-    TrackNotConfigured,
+    /// Captura ou codificador de vídeo indisponível
+    #[error("Falha ao iniciar a transmissão da tela: {0}")]
+    VideoFailed(String),
+}
+
+/// Candidato de rede deste agente, no formato que o navegador entende
+fn candidate_message(session_id: &str, candidate: &RTCIceCandidate) -> Option<String> {
+    let message = ICECandidateMessage {
+        r#type: "ice_candidate".to_string(),
+        session_id: session_id.to_string(),
+        candidate: serde_json::to_value(candidate.to_json().ok()?).ok()?,
+    };
+    serde_json::to_string(&message).ok()
 }
 
 /// Manipulador de eventos da PeerConnection
@@ -56,21 +64,15 @@ pub enum WebRtcError {
 struct WebRtcEventHandler {
     session_id: String,
     outbox_tx: mpsc::Sender<String>,
-    injector: Arc<dyn InputInjector>,
+    input: Arc<RemoteInput>,
+    control: Arc<StreamControl>,
 }
 
 #[async_trait::async_trait]
 impl PeerConnectionEventHandler for WebRtcEventHandler {
     async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
-        if let Ok(json_cand) = serde_json::to_value(&event.candidate) {
-            let cand_msg = ICECandidateMessage {
-                r#type: "ice_candidate".to_string(),
-                session_id: self.session_id.clone(),
-                candidate: json_cand,
-            };
-            if let Ok(json) = serde_json::to_string(&cand_msg) {
-                let _ = self.outbox_tx.send(json).await;
-            }
+        if let Some(json) = candidate_message(&self.session_id, &event.candidate) {
+            let _ = self.outbox_tx.send(json).await;
         }
     }
 
@@ -80,10 +82,13 @@ impl PeerConnectionEventHandler for WebRtcEventHandler {
 
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
         log::info!("[WebRTC] Peer Connection State: {:?}", state);
-    }
-
-    async fn on_data_channel(&self, data_channel: Arc<dyn DataChannel>) {
-        DataChannelDispatcher::spawn_listener(data_channel, Arc::clone(&self.injector));
+        let connected = state == RTCPeerConnectionState::Connected;
+        // Quem acabou de conectar não tem imagem anterior para completar.
+        self.control.keyframe.fetch_or(connected, Ordering::Relaxed);
+        self.control.connected.store(connected, Ordering::Relaxed);
+        if !connected {
+            self.input.release_all(); // sem rede, o "soltar" do operador não chega
+        }
     }
 }
 
@@ -92,8 +97,14 @@ pub struct WebRtcSession {
     /// Identificador único da sessão
     pub session_id: String,
     peer_connection: Arc<dyn PeerConnection>,
-    _video_track: Arc<TrackLocalStaticSample>,
-    is_running: Arc<AtomicBool>,
+    control: Arc<StreamControl>,
+}
+
+/// A captura da tela nunca sobrevive à sessão, mesmo se ela for descartada sem `close`
+impl Drop for WebRtcSession {
+    fn drop(&mut self) {
+        self.control.stopped.store(true, Ordering::Relaxed);
+    }
 }
 
 impl WebRtcSession {
@@ -101,18 +112,20 @@ impl WebRtcSession {
     pub async fn new(
         session_id: &str,
         ice_servers: &[ICEServer],
-        capturer: Arc<Mutex<Box<dyn ScreenCapturer>>>,
-        encoder: Arc<Mutex<Box<dyn VideoEncoder>>>,
         injector: Arc<dyn InputInjector>,
         fps: u32,
+        bitrate: u32,
         outbox_tx: mpsc::Sender<String>,
     ) -> Result<Self, WebRtcError> {
+        let control = Arc::new(StreamControl::default());
+        let input = Arc::new(RemoteInput::new(injector));
+
         // 1. Configura MediaEngine com H.264
         let mut media_engine = MediaEngine::default();
         let video_codec = RTCRtpCodecParameters {
             rtp_codec: RTCRtpCodec {
                 mime_type: MIME_TYPE_H264.to_string(),
-                clock_rate: 90000,
+                clock_rate: CLOCK_RATE,
                 channels: 0,
                 sdp_fmtp_line:
                     "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
@@ -126,7 +139,11 @@ impl WebRtcSession {
             .map_err(|e| WebRtcError::PeerConnectionFailed(e.to_string()))?;
 
         let registry = register_default_interceptors(Registry::new(), &mut media_engine)
-            .map_err(|e| WebRtcError::PeerConnectionFailed(e.to_string()))?;
+            .map_err(|e| WebRtcError::PeerConnectionFailed(e.to_string()))?
+            .with(
+                Slot::from(14_000),
+                KeyframeRequests::new(Arc::clone(&control)),
+            );
 
         // 2. Converte servidores ICE da sinalização para o WebRTC
         let mut rtc_ice_servers = Vec::new();
@@ -152,7 +169,8 @@ impl WebRtcSession {
         let handler = Arc::new(WebRtcEventHandler {
             session_id: session_id.to_string(),
             outbox_tx,
-            injector: Arc::clone(&injector),
+            input: Arc::clone(&input),
+            control: Arc::clone(&control),
         });
 
         // 3. Constrói a PeerConnection
@@ -168,73 +186,63 @@ impl WebRtcSession {
 
         // 4. Cria a trilha de vídeo H.264
         let ssrc = 1001;
-        let track = Arc::new(
-            TrackLocalStaticSample::new(
-                Instant::now(),
-                MediaStreamTrack::new(
-                    "velodesk-stream".to_string(),
-                    "velodesk-video".to_string(),
-                    "VeloDesk Desktop".to_string(),
-                    RtpCodecKind::Video,
-                    vec![RTCRtpEncodingParameters {
-                        rtp_coding_parameters: RTCRtpCodingParameters {
-                            ssrc: Some(ssrc),
-                            ..Default::default()
-                        },
-                        codec: video_codec.rtp_codec,
-                        ..Default::default()
-                    }],
-                ),
-            )
-            .map_err(|e| WebRtcError::PeerConnectionFailed(e.to_string()))?,
+        let codec = video_codec.rtp_codec;
+        let packetizer = new_packetizer(
+            Instant::now(),
+            1200,
+            video_codec.payload_type,
+            ssrc,
+            codec
+                .payloader()
+                .map_err(|e| WebRtcError::PeerConnectionFailed(e.to_string()))?,
+            Box::new(new_random_sequencer()),
+            CLOCK_RATE,
         );
-
-        let sender = pc
-            .add_track(Arc::clone(&track) as Arc<dyn TrackLocal>)
+        let track = Arc::new(TrackLocalStaticRTP::new(MediaStreamTrack::new(
+            "velodesk-stream".to_string(),
+            "velodesk-video".to_string(),
+            "VeloDesk Desktop".to_string(),
+            RtpCodecKind::Video,
+            vec![RTCRtpEncodingParameters {
+                rtp_coding_parameters: RTCRtpCodingParameters {
+                    ssrc: Some(ssrc),
+                    ..Default::default()
+                },
+                codec,
+                ..Default::default()
+            }],
+        )));
+        pc.add_track(Arc::clone(&track) as Arc<dyn TrackLocal>)
             .await
             .map_err(|e| WebRtcError::PeerConnectionFailed(e.to_string()))?;
 
-        // 5. Pre-cria o canal de entrada velodesk-input (ordered: false, maxRetransmits: 0)
-        let input_init = RTCDataChannelInit {
-            ordered: false,
-            max_retransmits: Some(0),
-            ..Default::default()
-        };
-        let input_dc = pc
-            .create_data_channel("velodesk-input", Some(input_init))
-            .await
-            .map_err(|e| WebRtcError::PeerConnectionFailed(e.to_string()))?;
-        DataChannelDispatcher::spawn_listener(input_dc, Arc::clone(&injector));
+        // 5. Só o agente abre os canais, ordenados e com reenvio: um clique perdido ou uma tecla
+        // que não sobe custam mais que o atraso de um reenvio.
+        for label in ["velodesk-input", "velodesk-control"] {
+            let channel = pc
+                .create_data_channel(label, None)
+                .await
+                .map_err(|e| WebRtcError::PeerConnectionFailed(e.to_string()))?;
+            Arc::clone(&input).listen(channel);
+        }
 
-        // 6. Pre-cria o canal de controle velodesk-control (ordered: true)
-        let control_init = RTCDataChannelInit {
-            ordered: true,
-            ..Default::default()
-        };
-        let control_dc = pc
-            .create_data_channel("velodesk-control", Some(control_init))
-            .await
-            .map_err(|e| WebRtcError::PeerConnectionFailed(e.to_string()))?;
-        DataChannelDispatcher::spawn_listener(control_dc, injector);
-
-        let is_running = Arc::new(AtomicBool::new(true));
-
-        // 7. Inicia a transmissão de vídeo contínua
-        VideoStreamer::spawn(
-            Arc::clone(&track),
-            sender,
-            capturer,
-            encoder,
-            fps,
-            Arc::clone(&is_running),
-        );
-
-        Ok(Self {
+        // 6. Abre a captura e o codificador; a transmissão começa quando o operador conectar
+        let session = Self {
             session_id: session_id.to_string(),
             peer_connection: Arc::new(pc),
-            _video_track: track,
-            is_running,
-        })
+            control: Arc::clone(&control),
+        };
+        VideoStreamer {
+            track,
+            packetizer: Box::new(packetizer),
+            control,
+            fps,
+            bitrate,
+        }
+        .start()
+        .await
+        .map_err(|e| WebRtcError::VideoFailed(e.to_string()))?;
+        Ok(session)
     }
 
     /// Cria uma SDP Offer para iniciar a negociação com o operador
@@ -304,8 +312,34 @@ impl WebRtcSession {
 
     /// Encerra a sessão e desliga a captura e streaming
     pub async fn close(&mut self) {
-        self.is_running.store(false, Ordering::Relaxed);
+        self.control.stopped.store(true, Ordering::Relaxed);
         let _ = self.peer_connection.close().await;
         log::info!("[WebRTC] Sessão {} encerrada com sucesso", self.session_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rtc::peer_connection::transport::{RTCIceCandidateType, RTCIceProtocol};
+
+    #[test]
+    fn candidates_use_the_browser_format() {
+        let candidate = RTCIceCandidate {
+            foundation: "1".into(),
+            address: "192.0.2.10".into(),
+            port: 5000,
+            component: 1,
+            protocol: RTCIceProtocol::Udp,
+            typ: RTCIceCandidateType::Host,
+            ..Default::default()
+        };
+        let json = candidate_message("s1", &candidate).unwrap();
+        let message: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let sent = &message["candidate"];
+        let line = sent["candidate"].as_str().unwrap_or_default();
+        assert!(line.starts_with("candidate:1 1 udp"), "{json}");
+        assert!(line.contains("192.0.2.10 5000"), "{json}");
+        assert_eq!(sent["sdpMLineIndex"], 0, "{json}");
     }
 }

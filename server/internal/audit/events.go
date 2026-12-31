@@ -21,10 +21,13 @@ const (
 	EventBreakGlassGranted    = "PROVIDER_BREAK_GLASS_GRANTED"
 	EventBreakGlassRevoked    = "PROVIDER_BREAK_GLASS_REVOKED"
 	EventBreakGlassAccess     = "PROVIDER_BREAK_GLASS_ACCESS"
+	EventEnrollmentIssued     = "ENROLLMENT_LINK_ISSUED"
+	EventDeviceEnrolled       = "DEVICE_ENROLLED"
 	EventTicketCreated        = "TICKET_CREATED"
 	EventSessionStarted       = "SESSION_STARTED"
 	EventSessionEnded         = "SESSION_ENDED"
 	EventFileTransfer         = "FILE_TRANSFER"
+	EventAssistantShared      = "ASSISTANT_SHARED"
 )
 
 // RecordEvent cria e persiste atomicamente o próximo elo da cadeia de auditoria do tenant,

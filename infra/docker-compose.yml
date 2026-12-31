@@ -1,7 +1,8 @@
+# Serviço Compose do EasyPanel (roteiro em README.md). Sem container_name e sem ports: quem publica o painel é o
+# Traefik. Os nomes dos serviços levam o prefixo porque a rede do Traefik é comum a todos os projetos da VPS.
 services:
-  postgres:
+  velodesk-postgres:
     image: postgres:16-alpine
-    container_name: velodesk-postgres
     restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-velodesk}
@@ -15,40 +16,58 @@ services:
       timeout: 5s
       retries: 5
 
-  coturn:
-    image: coturn/coturn:latest
-    container_name: velodesk-coturn
+  velodesk-coturn:
+    image: coturn/coturn:4.19.2-r0
     restart: always
-    network_mode: "host"
+    network_mode: host
+    # Opções aqui, e não em arquivo montado: assim o deploy recria o contêiner quando uma delas muda.
     command:
+      - "--use-auth-secret"
       - "--static-auth-secret=${TURN_SECRET:?gere com openssl rand -hex 32}"
-      - "--realm=${TURN_REALM:-turn.velodesk.staycloud.com}"
-    volumes:
-      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
-    environment:
-      - DETECT_EXTERNAL_IP=yes
+      - "--realm=${DOMAIN:?informe o domínio que aponta para a VPS}"
+      - "--listening-port=3478"
+      # Só no endereço público: sem isto ele também escutaria nas redes Docker da VPS.
+      - "--listening-ip=$$(detect-external-ip)"
+      - "--relay-ip=$$(detect-external-ip)"
+      - "--min-port=50000"
+      - "--max-port=50999"
+      - "--fingerprint"
+      - "--stale-nonce=600"
+      - "--no-tls"
+      - "--no-tcp-relay"
+      - "--no-multicast-peers"
+      - "--log-file=stdout"
+      # Na rede do host, o relay alcançaria o Postgres e os outros projetos da VPS.
+      - "--denied-peer-ip=0.0.0.0-0.255.255.255"
+      - "--denied-peer-ip=10.0.0.0-10.255.255.255"
+      - "--denied-peer-ip=100.64.0.0-100.127.255.255"
+      - "--denied-peer-ip=127.0.0.0-127.255.255.255"
+      - "--denied-peer-ip=169.254.0.0-169.254.255.255"
+      - "--denied-peer-ip=172.16.0.0-172.31.255.255"
+      - "--denied-peer-ip=192.168.0.0-192.168.255.255"
+      - "--denied-peer-ip=::1"
+      - "--denied-peer-ip=::ffff:0.0.0.0-::ffff:255.255.255.255"
+      - "--denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+      - "--denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
 
-  signaling:
-    build:
-      context: ../server
-      dockerfile: Dockerfile
-    container_name: velodesk-signaling
+  velodesk-signaling:
+    build: ../server
     restart: always
-    ports:
-      - "127.0.0.1:${PORT:-8080}:8080" # Docker ignora o UFW: só o proxy TLS do host alcança
+    volumes:
+      - /opt/velodesk/agent:/app/agent:ro # velodesk-agent.exe servido pelo link de cadastro
     environment:
       - PORT=8080
-      - DATABASE_URL=${DATABASE_URL:-postgres://${POSTGRES_USER:-velodesk}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-velodesk}?sslmode=disable}
+      - DATABASE_URL=postgres://${POSTGRES_USER:-velodesk}:${POSTGRES_PASSWORD}@velodesk-postgres:5432/${POSTGRES_DB:-velodesk}?sslmode=disable
       - JWT_SECRET=${JWT_SECRET:?gere com openssl rand -hex 32}
       - AUDIT_MASTER_KEY=${AUDIT_MASTER_KEY:?gere com openssl rand -hex 32}
       - ADMIN_INITIAL_PASSWORD=${ADMIN_INITIAL_PASSWORD:-}
       - TURN_SECRET=${TURN_SECRET}
-      - TURN_REALM=${TURN_REALM:-turn.velodesk.staycloud.com}
-      - STUN_URL=${STUN_URL:?use o endereço público stun:DOMINIO:3478}
-      - TURN_URL=${TURN_URL:?use o endereço público turn:DOMINIO:3478}
+      - TURN_REALM=${DOMAIN}
+      - STUN_URL=stun:${DOMAIN}:3478
+      - TURN_URL=turn:${DOMAIN}:3478
       - TURN_TTL_SECONDS=${TURN_TTL_SECONDS:-86400}
     depends_on:
-      postgres:
+      velodesk-postgres:
         condition: service_healthy
 
 volumes:

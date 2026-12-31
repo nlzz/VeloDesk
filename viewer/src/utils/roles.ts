@@ -36,3 +36,8 @@ export function canViewAudit(role?: string | null): boolean {
   const norm = normalizeRole(role);
   return norm === 'COMPANY_ADMIN' || norm === 'CORPORATE_AUDITOR';
 }
+
+export function canEnrollDevices(role?: string | null): boolean {
+  const norm = normalizeRole(role);
+  return norm === 'COMPANY_ADMIN' || norm === 'SUPPORT_AGENT';
+}

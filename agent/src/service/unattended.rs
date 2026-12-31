@@ -19,8 +19,6 @@ pub const SERVICE_DIR_NAME: &str = "VeloDesk";
 /// Configurações persistentes do serviço para acesso autônomo
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ServiceConfig {
-    /// Identificador fixo do agente (formato 123-456-789)
-    pub agent_id: String,
     /// URL do servidor de sinalização (ex: ws://127.0.0.1:8080/ws)
     pub server_url: String,
     /// Hash criptográfico Argon2id da senha permanente (PHC string)
@@ -40,8 +38,7 @@ pub struct ServiceConfig {
 impl Default for ServiceConfig {
     fn default() -> Self {
         Self {
-            agent_id: "832-192-041".to_string(),
-            server_url: "ws://127.0.0.1:8080/ws".to_string(),
+            server_url: crate::config::DEFAULT_SERVER_URL.to_string(),
             password_hash_argon2: String::new(),
             auth_token_sha256: String::new(),
             unattended_enabled: true,
@@ -195,7 +192,6 @@ mod tests {
         let test_path = temp_dir.join("test_service.json");
 
         let config = ServiceConfig {
-            agent_id: "999-888-777".to_string(),
             password_hash_argon2: hash_password_argon2("VeloDeskAdmin@2026").unwrap(),
             auth_token_sha256: calculate_sha256("VeloDeskAdmin@2026"),
             unattended_enabled: true,

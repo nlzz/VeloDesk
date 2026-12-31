@@ -85,9 +85,8 @@ impl InputInjector for DefaultInputInjector {
                             dx: abs_x,
                             dy: abs_y,
                             mouseData: 0,
-                            dwFlags: MOUSEEVENTF_MOVE
-                                | MOUSEEVENTF_ABSOLUTE
-                                | MOUSEEVENTF_VIRTUALDESK,
+                            // Sem VIRTUALDESK: as coordenadas valem para o monitor principal, o único capturado.
+                            dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
                             time: 0,
                             dwExtraInfo: 0,
                         },
@@ -182,39 +181,41 @@ impl InputInjector for DefaultInputInjector {
                 self.send_inputs(&inputs)
             }
 
-            InputMessage::KeyDown { v, .. } => {
-                let input = INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: VIRTUAL_KEY(*v as u16),
-                            wScan: 0,
-                            dwFlags: KEYBD_EVENT_FLAGS(0),
-                            time: 0,
-                            dwExtraInfo: 0,
-                        },
-                    },
-                };
-                self.send_inputs(&[input])
-            }
+            // Quem sabe o que está pressionado é a sessão (`RemoteInput`).
+            InputMessage::ReleaseAll => Ok(()),
 
-            InputMessage::KeyUp { v, .. } => {
-                let input = INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: VIRTUAL_KEY(*v as u16),
-                            wScan: 0,
-                            dwFlags: KEYEVENTF_KEYUP,
-                            time: 0,
-                            dwExtraInfo: 0,
-                        },
-                    },
-                };
-                self.send_inputs(&[input])
-            }
+            InputMessage::KeyDown { v, .. } => self.send_inputs(&[key_input(*v, false)]),
+            InputMessage::KeyUp { v, .. } => self.send_inputs(&[key_input(*v, true)]),
         }
     }
+}
+
+fn key_input(v: u32, up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(v as u16),
+                wScan: 0,
+                dwFlags: key_flags(v, up),
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn key_flags(v: u32, up: bool) -> KEYBD_EVENT_FLAGS {
+    let mut flags = KEYBD_EVENT_FLAGS(0);
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    // Setas, Home, End, Page Up/Down, Insert e Delete: sem a marca, o Windows as trata como as do
+    // teclado numérico e, com NumLock ligado, solta o Shift (Shift+seta não seleciona).
+    if matches!(v, 0x21..=0x28 | 0x2D | 0x2E) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    flags
 }
 
 /// Injetor simulado para suítes de testes unitários
@@ -251,6 +252,18 @@ mod tests {
         let events = injector.events.lock().unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0], msg);
+    }
+
+    #[test]
+    fn navigation_keys_are_not_the_numeric_pad() {
+        let (left, delete, a, numpad4) = (0x25, 0x2E, 0x41, 0x64);
+        for (key, extended) in [(left, true), (delete, true), (a, false), (numpad4, false)] {
+            for up in [false, true] {
+                let flags = key_flags(key, up);
+                assert_eq!(flags.contains(KEYEVENTF_EXTENDEDKEY), extended, "{key:#x}");
+                assert_eq!(flags.contains(KEYEVENTF_KEYUP), up);
+            }
+        }
     }
 
     #[test]

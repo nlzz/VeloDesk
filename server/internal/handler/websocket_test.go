@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,89 +10,288 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"velodesk-server/internal/audit"
 	"velodesk-server/internal/auth"
 	"velodesk-server/internal/config"
 	"velodesk-server/internal/database"
 	"velodesk-server/internal/signaling"
 )
 
-func TestIntegrationEndpoints(t *testing.T) {
+type wsEnv struct {
+	t       *testing.T
+	cfg     *config.Config
+	store   database.Store
+	hub     *signaling.Hub
+	httpURL string
+	tenant  *database.Tenant
+	company *database.ClientCompany
+}
+
+func newWSEnv(t *testing.T) *wsEnv {
+	t.Helper()
 	cfg := &config.Config{
-		Port:       "0",
 		TurnSecret: "integration_secret",
 		JWTSecret:  "integration_jwt_secret_32_bytes_ok",
 		StunURL:    "stun:127.0.0.1:3478",
 		TurnURL:    "turn:127.0.0.1:3478",
-		TurnTTL:    3600 * time.Second,
+		TurnTTL:    time.Hour,
+	}
+	store := database.NewMemoryStore()
+	tenant := &database.Tenant{Name: "Alfa", Slug: "alfa", MaxDevices: 2}
+	if err := store.CreateTenant(context.Background(), tenant); err != nil {
+		t.Fatal(err)
+	}
+	company := &database.ClientCompany{TenantID: tenant.ID, Name: "Cliente", Slug: "cliente"}
+	if err := store.CreateClientCompany(context.Background(), company); err != nil {
+		t.Fatal(err)
 	}
 
-	hub := signaling.NewHub(cfg)
+	hub := signaling.NewHub(cfg, store, audit.NewManager([]byte("k")))
 	h := NewHandler(hub, cfg)
-
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", h.HandleWebSocket)
 	mux.HandleFunc("/api/v1/health", h.HandleHealth)
-
 	server := httptest.NewServer(mux)
-	defer server.Close()
+	t.Cleanup(server.Close)
+	return &wsEnv{t: t, cfg: cfg, store: store, hub: hub, httpURL: server.URL, tenant: tenant, company: company}
+}
 
-	// 1. Testa /api/v1/health
-	res, err := http.Get(server.URL + "/api/v1/health")
+// dial devolve a conexão ou, se o handshake foi recusado, o status HTTP.
+func (e *wsEnv) dial(authorization string) (*websocket.Conn, int) {
+	e.t.Helper()
+	header := http.Header{}
+	if authorization != "" {
+		header.Set("Authorization", authorization)
+	}
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(e.httpURL, "http")+"/ws", header)
 	if err != nil {
-		t.Fatalf("failed to GET /health: %v", err)
+		if resp == nil {
+			e.t.Fatal(err)
+		}
+		return nil, resp.StatusCode
 	}
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 OK from /health, got %d", res.StatusCode)
-	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	e.t.Cleanup(func() { _ = conn.Close() })
+	return conn, http.StatusSwitchingProtocols
+}
 
-	// 2. ticket_token é entregue a quem abre chamado sem login e não pode alcançar a sinalização
-	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
-	ticketToken, err := auth.GenerateTicketToken(cfg.JWTSecret, uuid.New(), uuid.New(), time.Hour)
-	if err != nil {
-		t.Fatalf("falha ao gerar ticket_token: %v", err)
-	}
-	_, respTicket, errTicket := websocket.DefaultDialer.Dial(wsURL+"?token="+ticketToken, nil)
-	if errTicket == nil || respTicket == nil || respTicket.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("ticket_token deveria receber 401 em /ws, obtido: %v", respTicket)
-	}
+func (e *wsEnv) enrollmentToken(company uuid.UUID, ttl time.Duration) string {
+	return auth.GenerateEnrollmentToken(e.cfg.JWTSecret, auth.EnrollmentClaims{TenantID: e.tenant.ID, ClientCompanyID: company, ExpiresAt: time.Now().Add(ttl)})
+}
 
-	// 3. Testa WebSocket /ws SEM token (deve falhar com 401 Unauthorized)
-	_, respNoToken, errNoToken := websocket.DefaultDialer.Dial(wsURL, nil)
-	if errNoToken == nil {
-		t.Fatalf("esperava erro ao conectar websocket sem token JWT")
+func (e *wsEnv) register(authorization string) (*websocket.Conn, signaling.RegisterAckMessage) {
+	e.t.Helper()
+	conn, status := e.dial(authorization)
+	if conn == nil {
+		e.t.Fatalf("handshake recusado com %d", status)
 	}
-	if respNoToken == nil || respNoToken.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("esperava status 401 Unauthorized, obtido: %v", respNoToken)
+	if err := conn.WriteJSON(signaling.RegisterMessage{Type: signaling.TypeRegister, Hostname: "PC-01"}); err != nil {
+		e.t.Fatal(err)
 	}
-
-	// 4. Gera token JWT válido e conecta em /ws?token=...
-	validToken, err := auth.GenerateToken(cfg.JWTSecret, uuid.Nil, uuid.New(), "Admin Test", "admin@velodesk.test", database.RoleSuperAdmin, time.Hour)
-	if err != nil {
-		t.Fatalf("falha ao gerar token para teste: %v", err)
-	}
-
-	wsConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?token="+validToken, nil)
-	if err != nil {
-		t.Fatalf("failed to connect websocket with token: %v", err)
-	}
-	defer wsConn.Close()
-
-	// Envia registro
-	regMsg := signaling.RegisterMessage{
-		Type:     signaling.TypeRegister,
-		AgentID:  "999-888-777",
-		Hostname: "test-host",
-	}
-	if err := wsConn.WriteJSON(regMsg); err != nil {
-		t.Fatalf("failed to send register: %v", err)
-	}
-
-	// Recebe RegisterAck
 	var ack signaling.RegisterAckMessage
-	if err := wsConn.ReadJSON(&ack); err != nil {
-		t.Fatalf("failed to read register ack: %v", err)
+	if err := conn.ReadJSON(&ack); err != nil {
+		e.t.Fatal(err)
 	}
-	if ack.Type != signaling.TypeRegisterAck || ack.AgentID != "999-888-777" {
-		t.Fatalf("unexpected register ack: %+v", ack)
+	return conn, ack
+}
+
+// createUser grava o usuário, porque o registro do atendimento aponta para ele.
+func (e *wsEnv) createUser(role, email string) uuid.UUID {
+	e.t.Helper()
+	user := &database.User{TenantID: e.tenant.ID, Name: "U", Email: email, Role: role}
+	if err := e.store.CreateUser(context.Background(), user); err != nil {
+		e.t.Fatal(err)
+	}
+	return user.ID
+}
+
+func (e *wsEnv) userJWT(tenantID, userID uuid.UUID, role string) string {
+	e.t.Helper()
+	token, err := auth.GenerateToken(e.cfg.JWTSecret, tenantID, userID, "U", "u@velodesk.test", role, time.Hour)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return "Bearer " + token
+}
+
+func TestTerminalEnrollsOnceThenUsesItsCredential(t *testing.T) {
+	e := newWSEnv(t)
+	conn, first := e.register("Enroll " + e.enrollmentToken(e.company.ID, time.Hour))
+	if first.Status != "ok" || first.Credential == "" || first.TURNCredentials == nil {
+		t.Fatalf("cadastro incompleto: %+v", first)
+	}
+
+	devices, _ := e.store.ListDevices(context.Background(), e.tenant.ID)
+	if len(devices) != 1 {
+		t.Fatalf("esperava 1 terminal, há %d", len(devices))
+	}
+	d := devices[0]
+	if d.AgentID != first.AgentID || d.Hostname != "PC-01" || d.TerminalProfile != database.TerminalProfileClientOnDemand || *d.ClientCompanyID != e.company.ID {
+		t.Fatalf("terminal cadastrado com escopo errado: %+v", d)
+	}
+	stored, err := e.store.GetDeviceByIDGlobal(context.Background(), d.ID)
+	if err != nil || stored.SecretHash == "" || strings.Contains(first.Credential, stored.SecretHash) {
+		t.Fatalf("o servidor deve guardar só o hash do segredo: %+v (%v)", stored, err)
+	}
+	if !e.hub.IsOnline(d.ID) {
+		t.Fatal("terminal conectado deveria aparecer online")
+	}
+	_ = conn.Close()
+
+	_, second := e.register("Bearer " + first.Credential)
+	if second.Status != "ok" || second.AgentID != first.AgentID || second.Credential != "" {
+		t.Fatalf("a credencial deveria reabrir o mesmo terminal: %+v", second)
+	}
+	if devices, _ = e.store.ListDevices(context.Background(), e.tenant.ID); len(devices) != 1 {
+		t.Fatalf("a reconexão criou outro terminal: %d", len(devices))
+	}
+	events, _ := e.store.ListAuditEvents(context.Background(), e.tenant.ID)
+	if len(events) != 1 || events[0].EventType != audit.EventDeviceEnrolled {
+		t.Fatalf("o cadastro deveria gerar um evento de auditoria: %+v", events)
+	}
+}
+
+func TestCorporateEnrollmentHasNoClientCompany(t *testing.T) {
+	e := newWSEnv(t)
+	e.register("Enroll " + e.enrollmentToken(uuid.Nil, time.Hour))
+	devices, _ := e.store.ListDevices(context.Background(), e.tenant.ID)
+	if len(devices) != 1 || devices[0].TerminalProfile != database.TerminalProfileCorporateManaged || devices[0].ClientCompanyID != nil {
+		t.Fatalf("esperava um terminal corporativo: %+v", devices)
+	}
+}
+
+func TestEnrollmentRefused(t *testing.T) {
+	e := newWSEnv(t)
+	inactive := &database.ClientCompany{TenantID: e.tenant.ID, Name: "Ex", Slug: "ex", Status: database.ClientCompanyStatusSuspended}
+	if err := e.store.CreateClientCompany(context.Background(), inactive); err != nil {
+		t.Fatal(err)
+	}
+	if _, ack := e.register("Enroll " + e.enrollmentToken(inactive.ID, time.Hour)); ack.Status != "error" {
+		t.Fatalf("empresa inativa não pode receber terminais: %+v", ack)
+	}
+	for i := 0; i < e.tenant.MaxDevices; i++ {
+		e.register("Enroll " + e.enrollmentToken(e.company.ID, time.Hour))
+	}
+	if _, ack := e.register("Enroll " + e.enrollmentToken(e.company.ID, time.Hour)); ack.Status != "error" {
+		t.Fatalf("o limite de terminais do tenant foi ignorado: %+v", ack)
+	}
+}
+
+func TestHandshakeRejectsInvalidIdentity(t *testing.T) {
+	e := newWSEnv(t)
+	_, ack := e.register("Enroll " + e.enrollmentToken(e.company.ID, time.Hour))
+	deviceID, _, _ := strings.Cut(ack.Credential, ".")
+
+	noSecret := &database.Device{TenantID: e.tenant.ID, AgentID: "111-222-333", Hostname: "antigo"}
+	if err := e.store.CreateDevice(context.Background(), noSecret); err != nil {
+		t.Fatal(err)
+	}
+	// ticket_token é entregue a quem abre chamado sem login e não pode alcançar a sinalização.
+	ticketToken, err := auth.GenerateTicketToken(e.cfg.JWTSecret, e.tenant.ID, uuid.New(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, authorization := range map[string]string{
+		"sem identidade":             "",
+		"segredo errado":             "Bearer " + deviceID + ".errado",
+		"segredo vazio":              "Bearer " + deviceID + ".",
+		"terminal inexistente":       "Bearer " + uuid.NewString() + ".x",
+		"terminal sem credencial":    "Bearer " + noSecret.ID.String() + ".",
+		"cadastro expirado":          "Enroll " + e.enrollmentToken(e.company.ID, -time.Second),
+		"cadastro como credencial":   "Bearer " + e.enrollmentToken(e.company.ID, time.Hour),
+		"credencial como cadastro":   "Enroll " + ack.Credential,
+		"ticket_token de um cliente": "Bearer " + ticketToken,
+	} {
+		if conn, status := e.dial(authorization); conn != nil || status != http.StatusUnauthorized {
+			t.Errorf("%s: esperava 401, obteve %d", name, status)
+		}
+	}
+}
+
+func TestUserCannotRegisterAsTerminal(t *testing.T) {
+	e := newWSEnv(t)
+	_, ack := e.register(e.userJWT(e.tenant.ID, uuid.New(), database.RoleCompanyAdmin))
+	if ack.Status != "error" || ack.TURNCredentials != nil || e.hub.GetStats().ActiveAgents != 0 {
+		t.Fatalf("um usuário se registrou como terminal: %+v", ack)
+	}
+}
+
+func TestOnlyAuthorizedUsersReachATerminal(t *testing.T) {
+	e := newWSEnv(t)
+	ctx := context.Background()
+	onDemandConn, onDemand := e.register("Enroll " + e.enrollmentToken(e.company.ID, time.Hour))
+	corporateConn, corporate := e.register("Enroll " + e.enrollmentToken(uuid.Nil, time.Hour))
+	// Os dois terminais aprovam tudo: aqui só interessa quais pedidos chegam até eles.
+	for _, terminal := range []*websocket.Conn{onDemandConn, corporateConn} {
+		_ = terminal.SetReadDeadline(time.Time{})
+		go func() {
+			for {
+				var inc signaling.IncomingConnectionMessage
+				if terminal.ReadJSON(&inc) != nil {
+					return
+				}
+				if inc.Type == signaling.TypeIncomingConnection {
+					_ = terminal.WriteJSON(signaling.ConsentMessage{Type: signaling.TypeConsentApproved, SessionID: inc.SessionID})
+				}
+			}
+		}()
+	}
+
+	other := &database.Tenant{Name: "Beta", Slug: "beta"}
+	if err := e.store.CreateTenant(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	assigned := e.createUser(database.RoleSupportAgent, "s@alfa.test")
+	if err := e.store.AssignPortfolio(ctx, &database.PortfolioAssignment{TenantID: e.tenant.ID, UserID: assigned, ClientCompanyID: e.company.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	admin := e.userJWT(e.tenant.ID, e.createUser(database.RoleCompanyAdmin, "g@alfa.test"), database.RoleCompanyAdmin)
+	inPortfolio := e.userJWT(e.tenant.ID, assigned, database.RoleSupportAgent)
+	it := e.userJWT(e.tenant.ID, e.createUser(database.RoleInternalITSupport, "ti@alfa.test"), database.RoleInternalITSupport)
+	for _, tc := range []struct {
+		name, authorization, target string
+		want                        string
+	}{
+		{"gerente no cliente", admin, onDemand.AgentID, signaling.TypeConnectAck},
+		{"gerente no corporativo", admin, corporate.AgentID, signaling.TypeConnectAck},
+		{"suporte na carteira", inPortfolio, onDemand.AgentID, signaling.TypeConnectAck},
+		{"suporte no corporativo", inPortfolio, corporate.AgentID, signaling.TypeConnectError},
+		{"suporte fora da carteira", e.userJWT(e.tenant.ID, uuid.New(), database.RoleSupportAgent), onDemand.AgentID, signaling.TypeConnectError},
+		{"TI interna no corporativo", it, corporate.AgentID, signaling.TypeConnectAck},
+		{"TI interna no cliente", it, onDemand.AgentID, signaling.TypeConnectError},
+		{"auditor", e.userJWT(e.tenant.ID, uuid.New(), database.RoleCorporateAuditor), corporate.AgentID, signaling.TypeConnectError},
+		{"gerente de outra empresa", e.userJWT(other.ID, uuid.New(), database.RoleCompanyAdmin), onDemand.AgentID, signaling.TypeConnectError},
+		{"provedor da plataforma", e.userJWT(uuid.Nil, uuid.New(), database.RolePlatformProvider), onDemand.AgentID, signaling.TypeConnectError},
+		{"outro terminal", "Bearer " + corporate.Credential, onDemand.AgentID, signaling.TypeConnectError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, status := e.dial(tc.authorization)
+			if conn == nil {
+				t.Fatalf("handshake recusado com %d", status)
+			}
+			defer conn.Close()
+			if err := conn.WriteJSON(signaling.ConnectRequestMessage{Type: signaling.TypeConnectRequest, TargetID: tc.target}); err != nil {
+				t.Fatal(err)
+			}
+			var got signaling.MessageEnvelope
+			if err := conn.ReadJSON(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Type != tc.want {
+				t.Fatalf("esperava %s, obteve %s", tc.want, got.Type)
+			}
+		})
+	}
+}
+
+func TestHealth(t *testing.T) {
+	res, err := http.Get(newWSEnv(t).httpURL + "/api/v1/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("esperava 200, obteve %d", res.StatusCode)
 	}
 }

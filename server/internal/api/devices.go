@@ -7,17 +7,19 @@ import (
 
 	"github.com/google/uuid"
 	"velodesk-server/internal/database"
+	"velodesk-server/internal/signaling"
 )
 
 type DeviceHandler struct {
-	store database.Store
+	store  database.Store
+	sigHub *signaling.Hub
 }
 
-func NewDeviceHandler(store database.Store) *DeviceHandler {
-	return &DeviceHandler{store: store}
+func NewDeviceHandler(store database.Store, sigHub *signaling.Hub) *DeviceHandler {
+	return &DeviceHandler{store: store, sigHub: sigHub}
 }
 
-// HandleDevices lida com a listagem escopada por perfil/carteira e registro de dispositivos.
+// HandleDevices lista os dispositivos escopados por perfil/carteira. Novos só entram pelo cadastro no /ws.
 func (h *DeviceHandler) HandleDevices(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetEffectiveTenantID(r)
 	if tenantID == uuid.Nil {
@@ -59,68 +61,14 @@ func (h *DeviceHandler) HandleDevices(w http.ResponseWriter, r *http.Request) {
 		default:
 			filtered = devices
 		}
+		for i := range filtered {
+			filtered[i].Status = "OFFLINE"
+			if h.sigHub.IsOnline(filtered[i].ID) {
+				filtered[i].Status = "ONLINE"
+			}
+		}
 
 		JSONResponse(w, http.StatusOK, filtered)
-
-	case http.MethodPost:
-		// SUPPORT_AGENT e CORPORATE_AUDITOR não podem cadastrar/alterar dispositivos manualmente.
-		if role != database.RoleCompanyAdmin && role != database.RoleInternalITSupport && role != database.RolePlatformProvider {
-			ErrorResponse(w, http.StatusForbidden, "Permissão insuficiente para registrar dispositivos")
-			return
-		}
-
-		var req struct {
-			AgentID                string     `json:"agent_id"`
-			Hostname               string     `json:"hostname"`
-			OSInfo                 string     `json:"os_info"`
-			Status                 string     `json:"status"`
-			GroupID                *uuid.UUID `json:"group_id,omitempty"`
-			TerminalProfile        string     `json:"terminal_profile"`
-			ClientCompanyID        *uuid.UUID `json:"client_company_id,omitempty"`
-			AssignedEmployeeUserID *uuid.UUID `json:"assigned_employee_user_id,omitempty"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			ErrorResponse(w, http.StatusBadRequest, "Payload inválido")
-			return
-		}
-		if req.AgentID == "" || req.Hostname == "" {
-			ErrorResponse(w, http.StatusBadRequest, "AgentID e Hostname são obrigatórios")
-			return
-		}
-		if req.TerminalProfile == "" {
-			if req.ClientCompanyID != nil && *req.ClientCompanyID != uuid.Nil {
-				req.TerminalProfile = database.TerminalProfileClientOnDemand
-			} else {
-				req.TerminalProfile = database.TerminalProfileCorporateManaged
-			}
-		}
-		if role == database.RoleInternalITSupport && req.TerminalProfile != database.TerminalProfileCorporateManaged {
-			ErrorResponse(w, http.StatusForbidden, "Suporte interno só pode registrar terminais CORPORATE_MANAGED")
-			return
-		}
-
-		device := &database.Device{
-			TenantID:               tenantID,
-			AgentID:                req.AgentID,
-			Hostname:               req.Hostname,
-			OSInfo:                 req.OSInfo,
-			Status:                 req.Status,
-			GroupID:                req.GroupID,
-			TerminalProfile:        req.TerminalProfile,
-			ClientCompanyID:        req.ClientCompanyID,
-			AssignedEmployeeUserID: req.AssignedEmployeeUserID,
-		}
-
-		if err := h.store.UpsertDevice(r.Context(), device); err != nil {
-			if err == database.ErrInvalidScope {
-				ErrorResponse(w, http.StatusBadRequest, "Vínculo inválido entre terminal_profile e client_company_id")
-				return
-			}
-			ErrorResponse(w, http.StatusInternalServerError, "Falha ao registrar dispositivo")
-			return
-		}
-
-		JSONResponse(w, http.StatusOK, device)
 
 	default:
 		ErrorResponse(w, http.StatusMethodNotAllowed, "Método não permitido")

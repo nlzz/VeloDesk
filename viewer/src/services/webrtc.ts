@@ -122,24 +122,6 @@ export class WebRTCClient {
       this.setupDataChannel(channel);
     };
 
-    // Pre-cria os canais caso a sinalização negocie canais locais
-    try {
-      const inputInit: RTCDataChannelInit = {
-        ordered: false,
-        maxRetransmits: 0,
-      };
-      const inputDc = pc.createDataChannel('velodesk-input', inputInit);
-      this.setupDataChannel(inputDc);
-
-      const controlInit: RTCDataChannelInit = {
-        ordered: true,
-      };
-      const controlDc = pc.createDataChannel('velodesk-control', controlInit);
-      this.setupDataChannel(controlDc);
-    } catch (err) {
-      console.warn('[WebRTC] Aviso ao pré-criar DataChannels:', err);
-    }
-
     return pc;
   }
 
@@ -173,7 +155,7 @@ export class WebRTCClient {
       while (this.pendingCandidates.length > 0) {
         const candidate = this.pendingCandidates.shift();
         if (candidate) {
-          await this.pc.addIceCandidate(new RTCIceCandidate(candidate));
+          await this.addIceCandidate(candidate);
         }
       }
 
@@ -218,17 +200,12 @@ export class WebRTCClient {
     // Para movimento contínuo do mouse, agrupa e despacha no rAF para otimizar throughput
     if (msg.t === 'mm') {
       this.pendingMouseMoveMsg = msg;
-      if (this.rafId === null) {
-        this.rafId = requestAnimationFrame(() => {
-          if (this.pendingMouseMoveMsg && this.inputChannel && this.inputChannel.readyState === 'open') {
-            this.inputChannel.send(serializeInputMessage(this.pendingMouseMoveMsg));
-          }
-          this.pendingMouseMoveMsg = null;
-          this.rafId = null;
-        });
-      }
+      this.rafId ??= requestAnimationFrame(() => this.flushMouseMove());
       return;
     }
+
+    // O clique vale onde o ponteiro está agora, não onde estava no último quadro
+    this.flushMouseMove();
 
     // Cliques e Teclado são enviados imediatamente sem atraso
     try {
@@ -236,6 +213,15 @@ export class WebRTCClient {
     } catch (err) {
       console.warn('[WebRTC] Erro ao enviar input via DataChannel:', err);
     }
+  }
+
+  private flushMouseMove(): void {
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    this.rafId = null;
+    if (this.pendingMouseMoveMsg && this.inputChannel?.readyState === 'open') {
+      this.inputChannel.send(serializeInputMessage(this.pendingMouseMoveMsg));
+    }
+    this.pendingMouseMoveMsg = null;
   }
 
   /**

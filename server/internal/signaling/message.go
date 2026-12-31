@@ -11,12 +11,16 @@ const (
 	TypeRegisterAck        = "register_ack"
 	TypeConnectRequest     = "connect_request"
 	TypeIncomingConnection = "incoming_connection"
+	TypeConsentApproved    = "consent_approved"
+	TypeConsentDenied      = "consent_denied"
 	TypeConnectAck         = "connect_ack"
 	TypeConnectError       = "connect_error"
 	TypeWebRTCOffer        = "webrtc_offer"
 	TypeWebRTCAnswer       = "webrtc_answer"
 	TypeICECandidate       = "ice_candidate"
 	TypeDisconnect         = "disconnect"
+	TypeAssistRequest      = "assist_request"
+	TypeAssistReport       = "assist_report"
 	TypePing               = "ping"
 	TypePong               = "pong"
 )
@@ -28,11 +32,9 @@ type MessageEnvelope struct {
 
 // RegisterMessage enviada pelo Host Agent para registrar presença
 type RegisterMessage struct {
-	Type         string `json:"type"`
-	AgentID      string `json:"agent_id"`
-	Version      string `json:"version,omitempty"`
-	Hostname     string `json:"hostname,omitempty"`
-	PasswordHash string `json:"password_hash,omitempty"`
+	Type     string `json:"type"`
+	Version  string `json:"version,omitempty"`
+	Hostname string `json:"hostname,omitempty"`
 }
 
 // RegisterAckMessage resposta do servidor confirmando registro e entregando credenciais TURN
@@ -40,23 +42,31 @@ type RegisterAckMessage struct {
 	Type            string                        `json:"type"`
 	Status          string                        `json:"status"`
 	AgentID         string                        `json:"agent_id"`
+	Credential      string                        `json:"credential,omitempty"` // só na resposta ao cadastro
 	TURNCredentials *auth.TURNCredentialsResponse `json:"turn_credentials,omitempty"`
 	Message         string                        `json:"message,omitempty"`
 }
 
 // ConnectRequestMessage enviada pelo Operador (Viewer) para iniciar sessão com um agente
 type ConnectRequestMessage struct {
-	Type         string `json:"type"`
-	TargetID     string `json:"target_id"`
-	PasswordHash string `json:"password_hash,omitempty"`
-	OperatorInfo string `json:"operator_info,omitempty"`
+	Type     string `json:"type"`
+	TargetID string `json:"target_id"`
+	Code     string `json:"code"` // informado pelo cliente; só repassado, nunca gravado nem logado
 }
 
-// IncomingConnectionMessage enviada pelo servidor ao Host Agent para notificar nova sessão
+// IncomingConnectionMessage leva ao terminal um pedido de acesso, que só ele pode aprovar
 type IncomingConnectionMessage struct {
 	Type         string `json:"type"`
 	SessionID    string `json:"session_id"`
-	OperatorInfo string `json:"operator_info,omitempty"`
+	OperatorName string `json:"operator_name"`
+	Code         string `json:"code"`
+}
+
+// ConsentMessage é a resposta do terminal a um pedido de acesso
+type ConsentMessage struct {
+	Type      string `json:"type"`
+	SessionID string `json:"session_id"`
+	Reason    string `json:"reason,omitempty"` // closed, invalid_code ou busy
 }
 
 // ConnectAckMessage enviada pelo servidor ao Viewer confirmando início da sessão
@@ -67,7 +77,7 @@ type ConnectAckMessage struct {
 	TURNCredentials *auth.TURNCredentialsResponse `json:"turn_credentials,omitempty"`
 }
 
-// ConnectErrorMessage resposta de erro caso agente esteja offline ou senha incorreta
+// ConnectErrorMessage resposta de erro caso o terminal esteja offline ou recuse o acesso
 type ConnectErrorMessage struct {
 	Type    string `json:"type"`
 	Message string `json:"message"`
@@ -99,6 +109,20 @@ type DisconnectMessage struct {
 	Type      string `json:"type"`
 	SessionID string `json:"session_id"`
 	Reason    string `json:"reason,omitempty"`
+}
+
+// AssistRequestMessage pede ao terminal o diagnóstico que o provedor leva ao Claude
+type AssistRequestMessage struct {
+	Type      string `json:"type"`
+	SessionID string `json:"session_id"`
+}
+
+// AssistReportMessage traz o diagnóstico, só repassado e nunca gravado, ou o motivo de não haver um
+type AssistReportMessage struct {
+	Type      string `json:"type"`
+	SessionID string `json:"session_id"`
+	Report    string `json:"report,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 // HeartbeatMessage para manter conexão viva através de proxies e firewalls

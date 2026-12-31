@@ -268,6 +268,7 @@ ALTER TABLE tickets ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES c
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS terminal_profile VARCHAR(32) NOT NULL DEFAULT 'CLIENT_ON_DEMAND';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES client_companies(id) ON DELETE RESTRICT;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS tech_name VARCHAR(255) DEFAULT '';
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS secret_hash VARCHAR(64) NOT NULL DEFAULT '';
 
 -- Papel assumido por WithTenantTx. A conexão em si (dona do schema) precisa ser superusuário ou
 -- BYPASSRLS, porque as queries globais em postgres.go (login por e-mail, contagens) cruzam tenants.

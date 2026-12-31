@@ -120,9 +120,8 @@ fn run_service_worker() -> windows_service::Result<()> {
     };
 
     log::info!(
-        "[ServiceWorker] Acesso autônomo ativado: {}. Agente ID: {}",
-        config.unattended_enabled,
-        config.agent_id
+        "[ServiceWorker] Acesso autônomo ativado: {}",
+        config.unattended_enabled
     );
 
     // 4. Loop de supervisão de processos interativos e transições de desktop
@@ -174,9 +173,7 @@ fn run_service_worker() -> windows_service::Result<()> {
 
                 // Monta argumentos adicionais para o processo interativo
                 let server_arg = format!("--server={}", config.server_url);
-                let id_arg = format!("--id={}", config.agent_id);
-                let pass_arg = format!("--password={}", config.auth_token_sha256);
-                let extra_args = [server_arg.as_str(), id_arg.as_str(), pass_arg.as_str()];
+                let extra_args = [server_arg.as_str()];
 
                 match spawn_agent_in_session(sess_id, &current_desktop_name, &extra_args) {
                     Ok(proc) => {

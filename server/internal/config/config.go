@@ -27,6 +27,7 @@ type Config struct {
 	StunURL              string
 	TurnURL              string
 	TurnTTL              time.Duration
+	AgentBinary          string // executável do agente servido em /download
 	StaticDir            string
 	AllowedOrigins       []string
 	DatabaseURL          string
@@ -44,6 +45,7 @@ func LoadConfig() *Config {
 	turnURL := getEnv("TURN_URL", "turn:turn.velodesk.local:3478")
 	staticDir := getEnv("STATIC_DIR", "./web")
 	databaseURL := getEnv("DATABASE_URL", "")
+	agentBinary := getEnv("AGENT_BINARY", "./agent/velodesk-agent.exe")
 	jwtSecret := getEnv("JWT_SECRET", "")
 	auditMasterKey := getEnv("AUDIT_MASTER_KEY", "")
 
@@ -60,6 +62,7 @@ func LoadConfig() *Config {
 		StunURL:              stunURL,
 		TurnURL:              turnURL,
 		TurnTTL:              time.Duration(ttlSecs) * time.Second,
+		AgentBinary:          agentBinary,
 		StaticDir:            staticDir,
 		AllowedOrigins:       []string{"*"},
 		DatabaseURL:          databaseURL,

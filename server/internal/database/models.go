@@ -249,6 +249,7 @@ type Device struct {
 	CreatedAt              time.Time  `json:"created_at"`
 	UpdatedAt              time.Time  `json:"updated_at"`
 	Tags                   []Tag      `json:"tags,omitempty"`
+	SecretHash             string     `json:"-"` // SHA-256 da credencial; vazio = não pode conectar
 }
 
 // Ticket representa um chamado de suporte aberto pelo cliente ou colaborador.

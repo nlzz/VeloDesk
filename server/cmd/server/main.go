@@ -56,13 +56,13 @@ func main() {
 	// 2. Componentes de Auditoria Criptográfica e Hubs
 	auditMgr := audit.NewManager([]byte(cfg.AuditMasterKey))
 	realtimeHub := hub.NewRealtimeHub()
-	sigHub := signaling.NewHub(cfg)
+	sigHub := signaling.NewHub(cfg, store, auditMgr)
 	h := handler.NewHandler(sigHub, cfg)
 
 	mux := http.NewServeMux()
 
 	// 3. Registra Rotas da API REST Enterprise (Multi-Tenancy, Helpdesk, Auditoria, Hub WS)
-	api.SetupRouter(mux, store, cfg, realtimeHub, auditMgr)
+	api.SetupRouter(mux, store, cfg, realtimeHub, auditMgr, sigHub)
 
 	// 4. WebSocket de Sinalização WebRTC (P2P e TURN Relay)
 	mux.HandleFunc("/ws", h.HandleWebSocket)

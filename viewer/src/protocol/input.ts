@@ -1,8 +1,7 @@
 /**
  * Protocolo de Input do WebRTC Data Channel `velodesk-input`.
  * 
- * Formato de mensagens compactadas enviadas sem ordenação (ordered: false, maxRetransmits: 0)
- * para atingir a menor latência possível na injeção de periféricos no host remoto.
+ * O agente abre o canal, ordenado e com reenvio: nenhum clique ou tecla se perde ou troca de ordem.
  */
 
 export type MouseButton = 0 | 1 | 2; // 0 = Esquerdo, 1 = Meio, 2 = Direito
@@ -41,13 +40,19 @@ export interface MouseWheelPayload {
   dy: number;
 }
 
+/** Solta tudo o que estiver pressionado no host: o operador saiu da tela remota. */
+export interface ReleaseAllPayload {
+  t: 'ra';
+}
+
 export type InputMessage =
   | MouseMovePayload
   | MouseDownPayload
   | MouseUpPayload
   | KeyDownPayload
   | KeyUpPayload
-  | MouseWheelPayload;
+  | MouseWheelPayload
+  | ReleaseAllPayload;
 
 /**
  * Cria payload para movimento do mouse com coordenadas normalizadas.

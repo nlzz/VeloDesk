@@ -13,6 +13,15 @@ export interface TenantInfo {
   updated_at?: string;
 }
 
+/** Acesso temporário do usuário master, dado pelo administrador da empresa */
+export interface SupportGrant {
+  id: string;
+  scope: string;
+  reason: string;
+  expires_at: string;
+  revoked_at?: string | null;
+}
+
 export interface UserInfo {
   id: string;
   tenant_id?: string;
@@ -35,6 +44,11 @@ export interface DeviceGroup {
   tenant_id: string;
   name: string;
   parent_id?: string;
+}
+
+export interface ClientCompany {
+  id: string;
+  name: string;
 }
 
 export interface RemoteDevice {
@@ -291,6 +305,49 @@ class ApiService {
   // Devices & Groups
   public async listDevices(): Promise<RemoteDevice[]> {
     return this.request<RemoteDevice[]>('/api/v1/devices');
+  }
+
+  public async listClientCompanies(): Promise<ClientCompany[]> {
+    return this.request<ClientCompany[]>('/api/v1/client-companies');
+  }
+
+  public async createClientCompany(name: string, slug: string): Promise<ClientCompany> {
+    return this.request<ClientCompany>('/api/v1/client-companies', {
+      method: 'POST',
+      body: JSON.stringify({ name, slug }),
+    });
+  }
+
+  /** Sem empresa-cliente, o computador é cadastrado como interno do próprio tenant. */
+  public async createEnrollmentLink(clientCompanyId?: string): Promise<{ token: string; expires_at: string }> {
+    return this.request('/api/v1/devices/enrollment-links', {
+      method: 'POST',
+      body: JSON.stringify({ client_company_id: clientCompanyId }),
+    });
+  }
+
+  /** Liberações de suporte ainda válidas */
+  public async listSupportGrants(): Promise<SupportGrant[]> {
+    const grants = await this.request<SupportGrant[] | null>('/api/v1/break-glass/grants');
+    return (grants ?? []).filter(
+      (g) => g.scope === 'SUPPORT_DIAGNOSTICS' && !g.revoked_at && Date.parse(g.expires_at) > Date.now()
+    );
+  }
+
+  public async createSupportGrant(providerEmail: string, reason: string, ttlMinutes: number): Promise<SupportGrant> {
+    return this.request('/api/v1/break-glass/grants', {
+      method: 'POST',
+      body: JSON.stringify({
+        provider_email: providerEmail,
+        scope: 'SUPPORT_DIAGNOSTICS',
+        reason,
+        ttl_minutes: ttlMinutes,
+      }),
+    });
+  }
+
+  public async revokeSupportGrant(id: string): Promise<void> {
+    await this.request(`/api/v1/break-glass/grants/${id}/revoke`, { method: 'POST' });
   }
 
   public async listGroups(): Promise<DeviceGroup[]> {

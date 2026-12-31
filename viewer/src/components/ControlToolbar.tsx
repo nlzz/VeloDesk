@@ -10,6 +10,7 @@ import {
   Zap,
   MessageSquare,
   UploadCloud,
+  Sparkles,
 } from 'lucide-react';
 import { StatsBadge } from './StatsBadge';
 import { WebRTCStatsSummary } from '../services/stats';
@@ -23,6 +24,7 @@ interface ControlToolbarProps {
   onDisconnect: () => void;
   onOpenChat?: () => void;
   onOpenFileTransfer?: () => void;
+  onOpenAssistant?: () => void;
 }
 
 export const ControlToolbar: React.FC<ControlToolbarProps> = ({
@@ -34,6 +36,7 @@ export const ControlToolbar: React.FC<ControlToolbarProps> = ({
   onDisconnect,
   onOpenChat,
   onOpenFileTransfer,
+  onOpenAssistant,
 }) => {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showShortcutsMenu, setShowShortcutsMenu] = useState(false);
@@ -195,6 +198,19 @@ export const ControlToolbar: React.FC<ControlToolbarProps> = ({
             title="Transferir Arquivos (AMSI Scanned)"
           >
             <UploadCloud className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {/* Tela e diagnóstico para o Claude (só usuário master) */}
+        {onOpenAssistant && (
+          <button
+            type="button"
+            onClick={onOpenAssistant}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700/80 text-xs font-medium transition"
+            title="Levar a tela e o diagnóstico para o Claude"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+            <span>Claude</span>
           </button>
         )}
 

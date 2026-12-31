@@ -14,32 +14,21 @@ pub struct MessageEnvelope {
 pub struct RegisterMessage {
     /// Tipo fixo: "register"
     pub r#type: String,
-    /// Identificador do agente
-    pub agent_id: String,
     /// Versão do agente
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// Nome de host da máquina
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
-    /// Hash de senha (opcional)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub password_hash: Option<String>,
 }
 
 impl RegisterMessage {
     /// Cria uma nova mensagem de registro
-    pub fn new(agent_id: &str, hostname: &str, password_hash: &str) -> Self {
+    pub fn new(hostname: &str) -> Self {
         Self {
             r#type: "register".to_string(),
-            agent_id: agent_id.to_string(),
             version: Some("1.0.0".to_string()),
             hostname: Some(hostname.to_string()),
-            password_hash: if password_hash.is_empty() {
-                None
-            } else {
-                Some(password_hash.to_string())
-            },
         }
     }
 }
@@ -51,8 +40,11 @@ pub struct RegisterAckMessage {
     pub r#type: String,
     /// Status: "ok" ou "error"
     pub status: String,
-    /// ID atribuído ou confirmado
+    /// Código de 9 dígitos atribuído pelo servidor
     pub agent_id: String,
+    /// Credencial definitiva, enviada só na resposta ao cadastro
+    #[serde(default)]
+    pub credential: Option<String>,
     /// Credenciais do Coturn geradas pelo servidor
     pub turn_credentials: Option<TURNCredentialsResponse>,
     /// Mensagem de erro ou aviso (se houver)
@@ -88,8 +80,22 @@ pub struct IncomingConnectionMessage {
     pub r#type: String,
     /// Identificador único da sessão WebRTC
     pub session_id: String,
-    /// Informações sobre o operador ou solicitante
-    pub operator_info: Option<String>,
+    /// Nome do técnico, atribuído pelo servidor a partir do login
+    pub operator_name: String,
+    /// Código que o técnico recebeu do cliente
+    pub code: String,
+}
+
+/// Decisão do cliente sobre um pedido de conexão
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConsentMessage {
+    /// "consent_approved" ou "consent_denied"
+    pub r#type: String,
+    /// ID da sessão pedida
+    pub session_id: String,
+    /// Motivo da recusa: "closed", "invalid_code" ou "busy"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Oferta SDP enviada pelo Host ao Viewer
@@ -136,6 +142,41 @@ pub struct DisconnectMessage {
     pub reason: Option<String>,
 }
 
+impl DisconnectMessage {
+    /// Cria o aviso de encerramento
+    pub fn new(session_id: &str, reason: &str) -> Self {
+        Self {
+            r#type: "disconnect".to_string(),
+            session_id: session_id.to_string(),
+            reason: Some(reason.to_string()),
+        }
+    }
+}
+
+/// Pedido do diagnóstico que o operador master leva ao Claude
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssistRequestMessage {
+    /// Tipo fixo: "assist_request"
+    pub r#type: String,
+    /// ID da sessão
+    pub session_id: String,
+}
+
+/// Resposta com o diagnóstico, ou o motivo de não haver um
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssistReportMessage {
+    /// Tipo fixo: "assist_report"
+    pub r#type: String,
+    /// ID da sessão
+    pub session_id: String,
+    /// Diagnóstico em texto
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
+    /// Motivo da falha
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Mensagem de batimento cardíaco (Heartbeat)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HeartbeatMessage {
@@ -149,12 +190,10 @@ mod tests {
 
     #[test]
     fn test_register_message_serialization() {
-        let reg = RegisterMessage::new("123-456-789", "DESKTOP-TEST", "hash123");
+        let reg = RegisterMessage::new("DESKTOP-TEST");
         let json = serde_json::to_string(&reg).expect("serialization failed");
         assert!(json.contains("\"type\":\"register\""));
-        assert!(json.contains("\"agent_id\":\"123-456-789\""));
         assert!(json.contains("\"hostname\":\"DESKTOP-TEST\""));
-        assert!(json.contains("\"password_hash\":\"hash123\""));
     }
 
     #[test]

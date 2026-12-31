@@ -40,7 +40,7 @@ func TestPortfolioAndTerminalProfileIsolation(t *testing.T) {
 		Hostname:        "PC-INVALIDO",
 		TerminalProfile: TerminalProfileClientOnDemand,
 	}
-	if err := store.UpsertDevice(ctx, invalidDev); err != ErrInvalidScope {
+	if err := store.CreateDevice(ctx, invalidDev); err != ErrInvalidScope {
 		t.Fatalf("Esperava ErrInvalidScope para CLIENT_ON_DEMAND sem client_company_id, obteve %v", err)
 	}
 
@@ -52,7 +52,7 @@ func TestPortfolioAndTerminalProfileIsolation(t *testing.T) {
 		TerminalProfile: TerminalProfileCorporateManaged,
 		ClientCompanyID: &cc1.ID,
 	}
-	if err := store.UpsertDevice(ctx, invalidCorp); err != ErrInvalidScope {
+	if err := store.CreateDevice(ctx, invalidCorp); err != ErrInvalidScope {
 		t.Fatalf("Esperava ErrInvalidScope para CORPORATE_MANAGED com client_company_id, obteve %v", err)
 	}
 
@@ -70,11 +70,11 @@ func TestPortfolioAndTerminalProfileIsolation(t *testing.T) {
 		Hostname:        "PC-B",
 		TerminalProfile: TerminalProfileCorporateManaged,
 	}
-	if err := store.UpsertDevice(ctx, devA); err != nil {
-		t.Fatalf("UpsertDevice A: %v", err)
+	if err := store.CreateDevice(ctx, devA); err != nil {
+		t.Fatalf("CreateDevice A: %v", err)
 	}
-	if err := store.UpsertDevice(ctx, devB); err != nil {
-		t.Fatalf("UpsertDevice B com mesmo agent_id: %v", err)
+	if err := store.CreateDevice(ctx, devB); err != nil {
+		t.Fatalf("CreateDevice B com mesmo agent_id: %v", err)
 	}
 
 	// Carteira somente permite SUPPORT_AGENT

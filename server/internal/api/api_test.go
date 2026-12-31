@@ -16,6 +16,7 @@ import (
 	"velodesk-server/internal/config"
 	"velodesk-server/internal/database"
 	"velodesk-server/internal/hub"
+	"velodesk-server/internal/signaling"
 )
 
 func setupTestServer(t *testing.T) (*http.ServeMux, database.Store, *config.Config, *database.Tenant, *database.User) {
@@ -59,7 +60,7 @@ func setupTestServer(t *testing.T) (*http.ServeMux, database.Store, *config.Conf
 	}
 
 	mux := http.NewServeMux()
-	SetupRouter(mux, store, cfg, realtimeHub, auditMgr)
+	SetupRouter(mux, store, cfg, realtimeHub, auditMgr, signaling.NewHub(cfg, store, auditMgr))
 
 	return mux, store, cfg, tenant, user
 }
@@ -425,5 +426,52 @@ func TestSuperAdminAndAuthEndpoints(t *testing.T) {
 
 	if superNoTenantTicketsRR.Code != http.StatusUnauthorized {
 		t.Fatalf("Esperava 401 Unauthorized para SuperAdmin sem tenant em /api/v1/tickets, obteve %d", superNoTenantTicketsRR.Code)
+	}
+}
+
+func TestLoginLimitsGuessesPerAddress(t *testing.T) {
+	mux, store, _, tenant, user := setupTestServer(t)
+	login := func(password, forwardedFor string) int {
+		body, _ := json.Marshal(map[string]string{"email": user.Email, "password": password})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(body))
+		req.Header.Set("X-Forwarded-For", forwardedFor)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		return rr.Code
+	}
+
+	for i := 0; i < 2*maxLoginFailures; i++ {
+		if code := login("SenhaForte2026!", "203.0.113.7"); code != http.StatusOK {
+			t.Fatalf("logins corretos não podem gastar tentativas: %d na %dª vez", code, i+1)
+		}
+	}
+	for i := 0; i < maxLoginFailures; i++ {
+		if code := login("errada", "203.0.113.7"); code != http.StatusUnauthorized {
+			t.Fatalf("tentativa %d: esperava 401, veio %d", i+1, code)
+		}
+	}
+	if code := login("SenhaForte2026!", "203.0.113.7"); code != http.StatusTooManyRequests {
+		t.Fatalf("depois de %d erros esperava 429, veio %d", maxLoginFailures, code)
+	}
+	// Só o último endereço vem do proxy; os anteriores são escritos pelo próprio cliente.
+	if code := login("SenhaForte2026!", "198.51.100.9, 203.0.113.7"); code != http.StatusTooManyRequests {
+		t.Fatalf("endereço forjado escapou do limite: %d", code)
+	}
+	if code := login("SenhaForte2026!", "198.51.100.9"); code != http.StatusOK {
+		t.Fatalf("outro endereço foi bloqueado junto: %d", code)
+	}
+
+	events, err := store.ListAuditEvents(context.Background(), tenant.ID)
+	if err != nil || len(events) == 0 {
+		t.Fatalf("login sem auditoria: %v", err)
+	}
+	last := events[0]
+	for _, e := range events {
+		if e.SequenceNumber > last.SequenceNumber {
+			last = e
+		}
+	}
+	if last.Details["ip"] != "198.51.100.9" {
+		t.Fatalf("auditoria não guardou o endereço de quem entrou: %v", last.Details)
 	}
 }

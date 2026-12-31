@@ -1,6 +1,6 @@
 //! Ponto de Entrada do Host Agent do VeloDesk (`velodesk-agent`).
 //!
-//! Inicializa subsistemas de captura WGC/DXGI, encoder H.264 MFT,
+//! Inicializa subsistemas de captura DXGI, encoder H.264 MFT,
 //! injeção de inputs, cliente de sinalização WebRTC, gestão do Windows Service
 //! e suporte completo a UAC e Acesso Autônomo (Argon2id).
 
@@ -9,6 +9,7 @@ pub mod cli;
 pub mod config;
 pub mod encoder;
 pub mod helpdesk;
+pub mod identity;
 pub mod input;
 pub mod overlay;
 pub mod privacy;
@@ -20,14 +21,16 @@ pub mod webrtc_session;
 use cli::{parse_cli_args, print_help, CliCommand};
 use config::AgentConfig;
 use helpdesk::{capture_desktop_screenshot, SystemTrayController, TrayCommand};
+use identity::Authentication;
 use overlay::read_overlay_from_file;
-use privacy::PrivacyManager;
+use privacy::{ConsentGate, PrivacyManager};
 use service::{
     calculate_sha256, hash_password_argon2, install_service, load_service_config, run_service,
     save_service_config, start_service, status_service, stop_service, uninstall_service,
 };
 use signaling::SignalingClient;
 use std::env;
+use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -93,7 +96,6 @@ async fn main() -> anyhow::Result<()> {
             let path = save_service_config(&cfg, None)?;
             println!("Senha permanente para acesso autônomo configurada com sucesso!");
             println!("Armazenamento seguro persistido em: {}", path.display());
-            println!("ID do Host: {}", cfg.agent_id);
             return Ok(());
         }
         CliCommand::RequestSupport => {
@@ -130,7 +132,7 @@ async fn main() -> anyhow::Result<()> {
     log::info!("============================================================");
     log::info!("  VeloDesk Host Agent v1.0.0 (Rust)");
     log::info!("  Acesso e Suporte Remoto de Alta Performance");
-    log::info!("  Captura: Windows Graphics Capture (WGC) / DXGI");
+    log::info!("  Captura: DXGI Desktop Duplication");
     log::info!("  Encoder: Windows Media Foundation (MFT) H.264");
     log::info!("  Transporte: WebRTC P2P (DTLS-SRTP) com Fallback Coturn");
     log::info!("  UAC & Secure Desktop: Suportado via Session Injection");
@@ -152,27 +154,9 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    // 2. Se houver configuração persistente de serviço, carrega valores de acesso autônomo
-    if let Ok(svc_cfg) = load_service_config(None) {
-        if svc_cfg.unattended_enabled {
-            log::info!("[Agent] Configuração de acesso autônomo detectada (%ProgramData%).");
-            config.agent_id = svc_cfg.agent_id;
-            config.server_url = svc_cfg.server_url;
-            if !svc_cfg.auth_token_sha256.is_empty() {
-                config.password_hash = svc_cfg.auth_token_sha256;
-            }
-        }
-    }
-
     // Sobrescreve com argumentos explícitos de CLI se fornecidos
     if let Some(srv) = cli_opts.server_url {
         config.server_url = srv;
-    }
-    if let Some(id) = cli_opts.agent_id {
-        config.agent_id = id;
-    }
-    if let Some(pass) = cli_opts.password_hash {
-        config.password_hash = pass;
     }
     if let Some(fps) = cli_opts.target_fps {
         config.target_fps = fps;
@@ -188,13 +172,10 @@ async fn main() -> anyhow::Result<()> {
         log::info!("[Agent] Modo Interativo ativo (Console Session).");
     }
 
-    // 3. Inicializa Salvaguardas Mandatórias LGPD & Quarentena AMSI
+    // 2. Inicializa Salvaguardas Mandatórias LGPD & Quarentena AMSI
     let _privacy = PrivacyManager::new()?;
-    log::info!(
-        "[Privacy] Subsistemas LGPD (Moldura 4px, Kill Switch, Preempção e AMSI) carregados."
-    );
 
-    // 4. Inicia System Tray se solicitado ou modo interativo
+    // 3. Inicia System Tray se solicitado ou modo interativo
     let _tray_controller = if cli_opts.command == CliCommand::RunTray {
         let tray = SystemTrayController::new(&tenant_name);
         tray.start(|cmd| match cmd {
@@ -216,7 +197,6 @@ async fn main() -> anyhow::Result<()> {
         None
     };
 
-    log::info!("[Agent] ID do Host: {}", config.agent_id);
     log::info!("[Agent] Hostname: {}", config.hostname);
     log::info!("[Agent] Servidor de Sinalização: {}", config.server_url);
     log::info!(
@@ -225,10 +205,32 @@ async fn main() -> anyhow::Result<()> {
         config.target_bitrate / 1000
     );
 
-    let mut client = SignalingClient::new(config);
+    anyhow::ensure!(
+        identity::is_safe_channel(&config.server_url),
+        "Endereço recusado: {}. Use wss://; ws:// só vale para esta máquina.",
+        config.server_url
+    );
+    let identity_path = identity::default_path()?;
+    let token = cli_opts
+        .enrollment_token
+        .or_else(|| identity::token_from_exe_name(&env::current_exe().ok()?));
+    let Some(auth) = Authentication::choose(identity::load(&identity_path)?, token) else {
+        anyhow::bail!("Terminal não cadastrado. Peça ao seu técnico o link de cadastro ou use --enroll <TOKEN>.");
+    };
+
+    let gate = Arc::new(ConsentGate::new());
+    let mut client = SignalingClient::new(config, auth, identity_path, Arc::clone(&gate));
+
+    // Sem a janela o cliente não teria como permitir nem encerrar: fechá-la encerra o agente.
+    let (window_closed_tx, window_closed) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || window_closed_tx.send(privacy::window::run(gate)));
 
     tokio::select! {
         _ = client.run() => {},
+        result = window_closed => {
+            result??;
+            log::info!("[Agent] Janela fechada pelo cliente. Encerrando agente...");
+        }
         _ = tokio::signal::ctrl_c() => {
             log::info!("[Agent] Sinal de interrupção (Ctrl+C) recebido. Encerrando agente...");
         }

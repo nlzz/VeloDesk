@@ -82,10 +82,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       ensureFocus();
       if (!isInputEnabled) return;
 
+      // O cliente pode ter mexido no mouse: o clique leva o ponteiro ao lugar antes
+      handleMouseMove(e);
       // 0 = Esq, 1 = Meio, 2 = Dir
       onSendInput(createMouseDownMessage(e.button));
     },
-    [ensureFocus, isInputEnabled, onSendInput]
+    [ensureFocus, isInputEnabled, handleMouseMove, onSendInput]
   );
 
   // Tratamento de Liberação de Botão
@@ -176,6 +178,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       tabIndex={0}
       onKeyDown={handleKeyDown}
       onKeyUp={handleKeyUp}
+      // Ao trocar de janela (Alt+Tab), o "soltar" das teclas não chega a esta página
+      onBlur={() => onSendInput({ t: 'ra' })}
       onClick={ensureFocus}
       className="relative w-full h-full bg-black flex items-center justify-center outline-none select-none overflow-hidden cursor-crosshair"
     >
@@ -185,6 +189,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         autoPlay
         playsInline
         muted
+        // Quem arrasta para fora da imagem ainda solta o botão aqui
+        onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
         onMouseMove={handleMouseMove}
         onMouseDown={handleMouseDown}
         onMouseUp={handleMouseUp}
@@ -205,7 +211,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             <span>Aguardando fluxo de vídeo H.264 do Host...</span>
           </div>
           <p className="text-xs text-slate-500 max-w-sm text-center">
-            Negociação WebRTC estabelecida. A superfície D3D11 / WGC do host remoto será projetada aqui.
+            A tela do computador do cliente aparece aqui assim que a conexão abrir.
           </p>
         </div>
       )}

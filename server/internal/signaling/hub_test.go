@@ -1,157 +1,252 @@
 package signaling
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"velodesk-server/internal/audit"
+	"velodesk-server/internal/auth"
 	"velodesk-server/internal/config"
+	"velodesk-server/internal/database"
 )
 
-func TestHubRegistrationAndSession(t *testing.T) {
-	cfg := &config.Config{
+// newTestHub monta um hub com um terminal corporativo e um gerente do mesmo tenant.
+func newTestHub(t *testing.T, cfg *config.Config) (*Hub, *database.Device, *auth.JWTClaims) {
+	t.Helper()
+	store := database.NewMemoryStore()
+	device := &database.Device{TenantID: uuid.New(), AgentID: "123-456-789", Hostname: "host-pc"}
+	if err := store.CreateDevice(context.Background(), device); err != nil {
+		t.Fatal(err)
+	}
+	admin := &auth.JWTClaims{TenantID: device.TenantID, UserID: uuid.New(), Role: database.RoleCompanyAdmin}
+	return NewHub(cfg, store, audit.NewManager([]byte("k"))), device, admin
+}
+
+// sessionTest é um terminal registrado e um técnico, ligados ao hub sem rede.
+type sessionTest struct {
+	*testing.T
+	hub    *Hub
+	device *database.Device
+	admin  *auth.JWTClaims
+	agent  *Client
+}
+
+func newSessionTest(t *testing.T) *sessionTest {
+	t.Helper()
+	hub, device, admin := newTestHub(t, &config.Config{
 		TurnSecret: "test_secret",
 		StunURL:    "stun:stun.test:3478",
 		TurnURL:    "turn:turn.test:3478",
-		TurnTTL:    3600 * time.Second,
-	}
-
-	hub := NewHub(cfg)
-
-	// Simula Host Agent
-	agentClient := &Client{
-		Hub:  hub,
-		Send: make(chan []byte, 10),
-	}
-
-	regMsg, _ := json.Marshal(RegisterMessage{
-		Type:         TypeRegister,
-		AgentID:      "123-456-789",
-		Hostname:     "host-pc",
-		Version:      "1.0.0",
-		PasswordHash: "secret_hash",
+		TurnTTL:    time.Hour,
 	})
-
-	hub.HandleMessage(agentClient, regMsg)
-
-	if agentClient.ID != "123-456-789" {
-		t.Fatalf("expected agent ID 123-456-789, got %s", agentClient.ID)
+	admin.Name = "Ana"
+	st := &sessionTest{T: t, hub: hub, device: device, admin: admin}
+	st.agent = st.client(Identity{Device: device})
+	st.send(st.agent, RegisterMessage{Type: TypeRegister, Hostname: "host-pc"})
+	if ack := next[RegisterAckMessage](st, st.agent); ack.Status != "ok" || ack.AgentID != "123-456-789" || len(ack.TURNCredentials.ICEServers) != 2 {
+		t.Fatalf("registro incompleto: %+v", ack)
 	}
+	return st
+}
 
-	// Verifica se recebeu RegisterAck
+func (st *sessionTest) client(identity Identity) *Client {
+	return &Client{Identity: identity, Hub: st.hub, Send: make(chan []byte, 10)}
+}
+
+func (st *sessionTest) send(from *Client, msg any) {
+	st.Helper()
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		st.Fatal(err)
+	}
+	st.hub.HandleMessage(from, raw)
+}
+
+// next devolve a próxima mensagem do cliente; sem mensagem, o teste falha.
+func next[T any](st *sessionTest, c *Client) T {
+	st.Helper()
+	var msg T
 	select {
-	case ackRaw := <-agentClient.Send:
-		var ack RegisterAckMessage
-		if err := json.Unmarshal(ackRaw, &ack); err != nil {
-			t.Fatalf("failed to parse ack: %v", err)
+	case raw := <-c.Send:
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			st.Fatal(err)
 		}
-		if ack.Type != TypeRegisterAck || ack.Status != "ok" {
-			t.Fatalf("unexpected ack status: %+v", ack)
-		}
-		if ack.TURNCredentials == nil || len(ack.TURNCredentials.ICEServers) != 2 {
-			t.Fatalf("missing TURN credentials in register ack")
-		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatalf("timed out waiting for register ack")
+	default:
+		st.Fatalf("esperava %T, mas nada foi enviado", msg)
 	}
+	return msg
+}
 
-	// Simula Viewer tentando conectar com senha errada
-	viewerClient := &Client{
-		Hub:  hub,
-		Send: make(chan []byte, 10),
-	}
-
-	connectWrongPwd, _ := json.Marshal(ConnectRequestMessage{
-		Type:         TypeConnectRequest,
-		TargetID:     "123-456-789",
-		PasswordHash: "wrong_hash",
-	})
-
-	hub.HandleMessage(viewerClient, connectWrongPwd)
-
+func (st *sessionTest) nothingFor(c *Client, why string) {
+	st.Helper()
 	select {
-	case errRaw := <-viewerClient.Send:
-		var errMsg ConnectErrorMessage
-		json.Unmarshal(errRaw, &errMsg)
-		if errMsg.Type != TypeConnectError {
-			t.Fatalf("expected connect error for wrong password, got: %s", errMsg.Type)
-		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatalf("timed out waiting for connect error")
+	case raw := <-c.Send:
+		st.Fatalf("%s: %s", why, raw)
+	default:
+	}
+}
+
+// request faz um técnico novo pedir acesso e devolve o pedido visto pelo terminal.
+func (st *sessionTest) request() (*Client, IncomingConnectionMessage) {
+	st.Helper()
+	viewer := st.client(Identity{User: st.admin})
+	st.send(viewer, ConnectRequestMessage{Type: TypeConnectRequest, TargetID: "123-456-789", Code: "042042"})
+	return viewer, next[IncomingConnectionMessage](st, st.agent)
+}
+
+func (st *sessionTest) sessions() []database.SessionLog {
+	st.Helper()
+	list, err := st.hub.store.ListSessions(context.Background(), st.device.TenantID)
+	if err != nil {
+		st.Fatal(err)
+	}
+	return list
+}
+
+func TestSessionOpensOnlyAfterTheTerminalApproves(t *testing.T) {
+	st := newSessionTest(t)
+	viewer, inc := st.request()
+	if inc.Type != TypeIncomingConnection || inc.OperatorName != "Ana" || inc.Code != "042042" {
+		t.Fatalf("o terminal precisa do nome vindo do login e do código: %+v", inc)
+	}
+	offer := WebRTCOfferMessage{Type: TypeWebRTCOffer, SessionID: inc.SessionID, SDP: "v=0"}
+	st.send(st.agent, offer)
+	st.nothingFor(viewer, "o técnico recebeu algo antes da aprovação")
+	st.send(viewer, ICECandidateMessage{Type: TypeICECandidate, SessionID: inc.SessionID, Candidate: json.RawMessage(`{}`)})
+	st.nothingFor(st.agent, "o terminal recebeu algo do técnico antes de aprovar")
+	if len(st.sessions()) != 0 {
+		t.Fatal("um pedido sem aprovação foi registrado como atendimento")
 	}
 
-	// Simula Viewer conectando com senha correta
-	connectValid, _ := json.Marshal(ConnectRequestMessage{
-		Type:         TypeConnectRequest,
-		TargetID:     "123-456-789",
-		PasswordHash: "secret_hash",
-		OperatorInfo: "Tech Operator",
-	})
-
-	hub.HandleMessage(viewerClient, connectValid)
-
-	// Agent deve receber IncomingConnection
-	var sessionID string
-	select {
-	case incRaw := <-agentClient.Send:
-		var inc IncomingConnectionMessage
-		json.Unmarshal(incRaw, &inc)
-		if inc.Type != TypeIncomingConnection {
-			t.Fatalf("expected incoming connection, got: %s", inc.Type)
-		}
-		sessionID = inc.SessionID
-	case <-time.After(500 * time.Millisecond):
-		t.Fatalf("timed out waiting for incoming connection")
+	st.send(st.agent, ConsentMessage{Type: TypeConsentApproved, SessionID: inc.SessionID})
+	if ack := next[ConnectAckMessage](st, viewer); ack.Type != TypeConnectAck || ack.SessionID != inc.SessionID || ack.TargetID != "123-456-789" || ack.TURNCredentials == nil {
+		t.Fatalf("aprovação incompleta: %+v", ack)
+	}
+	list := st.sessions()
+	if len(list) != 1 || list[0].Status != "ACTIVE" || list[0].TechName != "Ana" || *list[0].TechUserID != st.admin.UserID || list[0].TerminalProfile != st.device.TerminalProfile {
+		t.Fatalf("o atendimento não foi registrado: %+v", list)
+	}
+	st.send(st.agent, offer)
+	if got := next[WebRTCOfferMessage](st, viewer); got.SDP != offer.SDP {
+		t.Fatalf("a oferta não chegou ao técnico: %+v", got)
 	}
 
-	// Viewer deve receber ConnectAck
-	select {
-	case ackRaw := <-viewerClient.Send:
-		var ack ConnectAckMessage
-		json.Unmarshal(ackRaw, &ack)
-		if ack.Type != TypeConnectAck || ack.SessionID != sessionID {
-			t.Fatalf("unexpected connect ack: %+v", ack)
+	st.send(st.agent, DisconnectMessage{Type: TypeDisconnect, SessionID: inc.SessionID, Reason: "client_ended"})
+	if got := next[DisconnectMessage](st, viewer); got.Reason != "client_ended" {
+		t.Fatalf("o técnico não foi avisado do fim: %+v", got)
+	}
+	if list = st.sessions(); list[0].Status != "CLOSED" || list[0].EndedAt == nil {
+		t.Fatalf("o fim não foi registrado: %+v", list)
+	}
+	events, _ := st.hub.store.ListAuditEvents(context.Background(), st.device.TenantID)
+	if len(events) != 2 {
+		t.Fatalf("esperava início e fim na auditoria: %+v", events)
+	}
+	for _, e := range events {
+		if raw, _ := json.Marshal(e); strings.Contains(string(raw), "042042") {
+			t.Fatalf("o código do cliente foi parar na auditoria: %s", raw)
 		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatalf("timed out waiting for connect ack")
+	}
+}
+
+func TestTerminalRefusalReachesTheTechnician(t *testing.T) {
+	st := newSessionTest(t)
+	for _, reason := range []string{"closed", "invalid_code", "busy", "<b>motivo do terminal</b>"} {
+		viewer, inc := st.request()
+		st.send(st.agent, ConsentMessage{Type: TypeConsentDenied, SessionID: inc.SessionID, Reason: reason})
+		got := next[ConnectErrorMessage](st, viewer)
+		if got.Type != TypeConnectError || got.Message == "" || strings.Contains(got.Message, "terminal</b>") {
+			t.Fatalf("recusa %q mal explicada: %+v", reason, got)
+		}
+		st.send(st.agent, ConsentMessage{Type: TypeConsentApproved, SessionID: inc.SessionID})
+		st.nothingFor(viewer, "um pedido recusado foi aprovado depois")
+	}
+	if st.hub.GetStats().ActiveSessions != 0 || len(st.sessions()) != 0 {
+		t.Fatal("um pedido recusado deixou sessão aberta")
+	}
+}
+
+func TestOnlyTheRequestedTerminalCanApprove(t *testing.T) {
+	st := newSessionTest(t)
+	viewer, inc := st.request()
+	approve := ConsentMessage{Type: TypeConsentApproved, SessionID: inc.SessionID}
+	st.send(viewer, approve)
+	st.send(st.client(Identity{Device: &database.Device{TenantID: st.device.TenantID}}), approve)
+	st.nothingFor(viewer, "outra conexão aprovou no lugar do terminal")
+	if len(st.sessions()) != 0 {
+		t.Fatal("uma aprovação falsa foi registrada")
+	}
+}
+
+// offlineStore simula o banco fora do ar na hora de registrar o atendimento.
+type offlineStore struct{ database.Store }
+
+func (offlineStore) CreateSession(context.Context, *database.SessionLog) error {
+	return errors.New("banco fora do ar")
+}
+
+func TestNoSessionWithoutARecord(t *testing.T) {
+	st := newSessionTest(t)
+	st.hub.store = offlineStore{st.hub.store}
+	viewer, inc := st.request()
+	st.send(st.agent, ConsentMessage{Type: TypeConsentApproved, SessionID: inc.SessionID})
+	if got := next[ConnectErrorMessage](st, viewer); got.Type != TypeConnectError {
+		t.Fatalf("o técnico entrou sem registro: %+v", got)
+	}
+	if got := next[DisconnectMessage](st, st.agent); got.Type != TypeDisconnect || got.SessionID != inc.SessionID {
+		t.Fatalf("o terminal precisa parar a captura: %+v", got)
+	}
+	if st.hub.GetStats().ActiveSessions != 0 {
+		t.Fatal("a sessão sem registro continuou aberta")
+	}
+}
+
+func TestCancelledRequestKeepsTheOngoingSession(t *testing.T) {
+	st := newSessionTest(t)
+	first, active := st.request()
+	st.send(st.agent, ConsentMessage{Type: TypeConsentApproved, SessionID: active.SessionID})
+	next[ConnectAckMessage](st, first)
+
+	second, pending := st.request()
+	st.hub.UnregisterClient(second)
+	if got := next[DisconnectMessage](st, st.agent); got.SessionID != pending.SessionID {
+		t.Fatalf("o terminal foi avisado da sessão errada: %+v", got)
+	}
+	st.nothingFor(first, "o atendimento em andamento foi afetado")
+
+	st.send(first, ConnectRequestMessage{Type: TypeConnectRequest, TargetID: "123-456-789"})
+	if got := next[ConnectErrorMessage](st, first); got.Type != TypeConnectError {
+		t.Fatalf("a mesma conexão abriu um segundo pedido: %+v", got)
 	}
 
-	// Testa repasse de SDP Offer (Host -> Viewer)
-	offerMsg, _ := json.Marshal(WebRTCOfferMessage{
-		Type:      TypeWebRTCOffer,
-		SessionID: sessionID,
-		SDP:       "v=0\r\no=...",
-	})
-
-	hub.HandleMessage(agentClient, offerMsg)
-
-	select {
-	case fwdRaw := <-viewerClient.Send:
-		var fwd WebRTCOfferMessage
-		json.Unmarshal(fwdRaw, &fwd)
-		if fwd.SDP != "v=0\r\no=..." {
-			t.Fatalf("unexpected forwarded SDP: %s", fwd.SDP)
-		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatalf("timed out waiting for forwarded offer")
+	st.hub.UnregisterClient(st.agent)
+	if got := next[DisconnectMessage](st, first); got.SessionID != active.SessionID {
+		t.Fatalf("o técnico não soube da queda do terminal: %+v", got)
+	}
+	if list := st.sessions(); len(list) != 1 || list[0].Status != "CLOSED" {
+		t.Fatalf("a queda do terminal deveria fechar o registro: %+v", list)
 	}
 }
 
 func TestReconnectKeepsNewAgentRegistered(t *testing.T) {
-	hub := NewHub(&config.Config{})
-	reg, _ := json.Marshal(RegisterMessage{Type: TypeRegister, AgentID: "123-456-789"})
-	oldConn := &Client{Hub: hub, Send: make(chan []byte, 1)}
-	newConn := &Client{Hub: hub, Send: make(chan []byte, 1)}
+	hub, device, _ := newTestHub(t, &config.Config{})
+	reg, _ := json.Marshal(RegisterMessage{Type: TypeRegister})
+	oldConn := &Client{Identity: Identity{Device: device}, Hub: hub, Send: make(chan []byte, 1)}
+	newConn := &Client{Identity: Identity{Device: device}, Hub: hub, Send: make(chan []byte, 1)}
 
 	hub.HandleMessage(oldConn, reg)
 	hub.HandleMessage(newConn, reg)
 	hub.UnregisterClient(oldConn)
 
-	if hub.agents["123-456-789"] != newConn {
+	if hub.agents[device.ID] != newConn {
 		t.Fatal("a queda da conexão antiga removeu o agente reconectado")
 	}
 }
@@ -162,7 +257,7 @@ func TestWritePumpSendsOneJSONPerFrame(t *testing.T) {
 		if err != nil {
 			return
 		}
-		c := NewClient(nil, conn)
+		c := NewClient(nil, conn, Identity{})
 		for i := 0; i < 3; i++ {
 			_ = c.SendJSON(HeartbeatMessage{Type: TypePong})
 		}
@@ -182,4 +277,141 @@ func TestWritePumpSendsOneJSONPerFrame(t *testing.T) {
 			t.Fatalf("frame %d não é um JSON único: %v", i, err)
 		}
 	}
+}
+
+func TestOutsiderCannotEndSession(t *testing.T) {
+	hub, _, _ := newTestHub(t, &config.Config{})
+	hub.sessions["s"] = &Session{ID: "s", Agent: &Client{Send: make(chan []byte, 1)}, Viewer: &Client{Send: make(chan []byte, 1)}}
+	raw, _ := json.Marshal(DisconnectMessage{Type: TypeDisconnect, SessionID: "s"})
+	hub.HandleMessage(&Client{Hub: hub, Send: make(chan []byte, 1)}, raw)
+	if hub.sessions["s"] == nil {
+		t.Fatal("uma conexão de fora encerrou a sessão")
+	}
+}
+
+// masterTest troca o técnico pelo provedor da plataforma e devolve como liberar o acesso dele.
+func masterTest(t *testing.T) (*sessionTest, func(tenant uuid.UUID, scope string, ttl time.Duration) uuid.UUID) {
+	st := newSessionTest(t)
+	st.admin = &auth.JWTClaims{UserID: uuid.New(), Name: "Master", Role: database.RolePlatformProvider}
+	return st, func(tenant uuid.UUID, scope string, ttl time.Duration) uuid.UUID {
+		grant := &database.ProviderBreakGlassGrant{TenantID: tenant, ProviderUserID: st.admin.UserID, Scope: scope, ExpiresAt: time.Now().Add(ttl)}
+		if err := st.hub.store.CreateBreakGlassGrant(context.Background(), grant); err != nil {
+			t.Fatal(err)
+		}
+		return grant.ID
+	}
+}
+
+func (st *sessionTest) audited(eventType string) (count int) {
+	events, _ := st.hub.store.ListAuditEvents(context.Background(), st.device.TenantID)
+	for _, e := range events {
+		if e.EventType == eventType {
+			count++
+		}
+	}
+	return count
+}
+
+func TestTheMasterEntersOnlyWithAnActiveGrant(t *testing.T) {
+	st, grant := masterTest(t)
+	support := database.BreakGlassScopeSupportDiagnostics
+	grant(uuid.New(), support, time.Hour)
+	grant(st.device.TenantID, support, -time.Minute)
+	grant(st.device.TenantID, database.BreakGlassScopeAuditInspection, time.Hour)
+	revoked := grant(st.device.TenantID, support, time.Hour)
+	if err := st.hub.store.RevokeBreakGlassGrant(context.Background(), st.device.TenantID, revoked); err != nil {
+		t.Fatal(err)
+	}
+
+	viewer := st.client(Identity{User: st.admin})
+	st.send(viewer, ConnectRequestMessage{Type: TypeConnectRequest, TargetID: "123-456-789", Code: "042042"})
+	st.nothingFor(st.agent, "o master chegou ao terminal sem liberação válida")
+	if got := next[ConnectErrorMessage](st, viewer); got.Type != TypeConnectError {
+		t.Fatalf("esperava recusa: %+v", got)
+	}
+
+	grant(st.device.TenantID, support, time.Hour)
+	if _, inc := st.request(); inc.OperatorName != "Master" {
+		t.Fatalf("pedido errado: %+v", inc)
+	}
+	if got := st.audited(audit.EventBreakGlassAccess); got != 1 {
+		t.Fatalf("esperava 1 acesso do master na auditoria, obteve %d", got)
+	}
+}
+
+// openSession leva um pedido até a sessão aprovada.
+func (st *sessionTest) openSession() (*Client, string) {
+	st.Helper()
+	viewer, inc := st.request()
+	st.send(st.agent, ConsentMessage{Type: TypeConsentApproved, SessionID: inc.SessionID})
+	next[ConnectAckMessage](st, viewer)
+	return viewer, inc.SessionID
+}
+
+func TestTheMasterTakesTheSessionToTheAssistant(t *testing.T) {
+	st, grant := masterTest(t)
+	id := grant(st.device.TenantID, database.BreakGlassScopeSupportDiagnostics, time.Hour)
+
+	viewer, inc := st.request()
+	request := AssistRequestMessage{Type: TypeAssistRequest, SessionID: inc.SessionID}
+	st.send(viewer, request)
+	st.nothingFor(st.agent, "o diagnóstico foi pedido antes de o cliente permitir")
+	st.send(st.agent, ConsentMessage{Type: TypeConsentApproved, SessionID: inc.SessionID})
+	next[ConnectAckMessage](st, viewer)
+
+	st.send(st.client(Identity{User: st.admin}), request)
+	st.nothingFor(st.agent, "outra conexão pediu o diagnóstico")
+
+	st.send(viewer, request)
+	if got := next[AssistRequestMessage](st, st.agent); got != request {
+		t.Fatalf("o pedido não chegou ao terminal: %+v", got)
+	}
+	if got := st.audited(audit.EventAssistantShared); got != 1 {
+		t.Fatalf("esperava 1 envio na auditoria, obteve %d", got)
+	}
+	st.send(st.agent, AssistReportMessage{Type: TypeAssistReport, SessionID: inc.SessionID, Report: "## Rede"})
+	if got := next[AssistReportMessage](st, viewer); got.Report != "## Rede" {
+		t.Fatalf("o diagnóstico não chegou ao master: %+v", got)
+	}
+
+	if err := st.hub.store.RevokeBreakGlassGrant(context.Background(), st.device.TenantID, id); err != nil {
+		t.Fatal(err)
+	}
+	st.send(viewer, request)
+	st.nothingFor(st.agent, "o diagnóstico foi pedido com a liberação revogada")
+	if got := next[AssistReportMessage](st, viewer); got.Error == "" {
+		t.Fatalf("o master precisa saber o motivo: %+v", got)
+	}
+}
+
+// mutedAudit simula a auditoria fora do ar depois de a sessão abrir.
+type mutedAudit struct{ database.Store }
+
+func (mutedAudit) AppendAuditEventAtomic(context.Context, uuid.UUID, func(*database.AuditEvent) (*database.AuditEvent, error)) (*database.AuditEvent, error) {
+	return nil, errors.New("auditoria fora do ar")
+}
+
+func TestNothingGoesToTheAssistantWithoutTheMasterOrARecord(t *testing.T) {
+	refused := func(st *sessionTest, viewer *Client, session string) {
+		t.Helper()
+		st.send(viewer, AssistRequestMessage{Type: TypeAssistRequest, SessionID: session})
+		st.nothingFor(st.agent, "o terminal recebeu um pedido que devia ser recusado")
+		if got := next[AssistReportMessage](st, viewer); got.Error == "" {
+			t.Fatalf("esperava o motivo da recusa: %+v", got)
+		}
+	}
+
+	st := newSessionTest(t)
+	viewer, session := st.openSession()
+	refused(st, viewer, session) // gerente da empresa, não o master
+
+	st, grant := masterTest(t)
+	grant(st.device.TenantID, database.BreakGlassScopeSupportDiagnostics, time.Hour)
+	viewer, session = st.openSession()
+	st.hub.store = mutedAudit{st.hub.store}
+	refused(st, viewer, session)
+
+	viewer = st.client(Identity{User: st.admin})
+	st.send(viewer, ConnectRequestMessage{Type: TypeConnectRequest, TargetID: "123-456-789", Code: "042042"})
+	st.nothingFor(st.agent, "o master chegou ao terminal sem registro na auditoria")
 }

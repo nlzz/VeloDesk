@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 
@@ -16,6 +17,7 @@ type AuthHandler struct {
 	store    database.Store
 	cfg      *config.Config
 	auditMgr *audit.Manager
+	limiter  loginLimiter
 }
 
 func NewAuthHandler(store database.Store, cfg *config.Config, auditMgr *audit.Manager) *AuthHandler {
@@ -47,6 +49,13 @@ func (h *AuthHandler) HandleTenantLogin(w http.ResponseWriter, r *http.Request) 
 
 	if req.Email == "" || req.Password == "" {
 		ErrorResponse(w, http.StatusBadRequest, "E-mail e senha são obrigatórios")
+		return
+	}
+
+	ip := clientIP(r)
+	if !h.limiter.take(ip) {
+		log.Printf("[Auth] Login recusado por excesso de tentativas: %s", ip)
+		ErrorResponse(w, http.StatusTooManyRequests, "Muitas tentativas de login. Aguarde 15 minutos e tente de novo.")
 		return
 	}
 
@@ -89,6 +98,8 @@ func (h *AuthHandler) HandleTenantLogin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	h.limiter.giveBack(ip)
+
 	normRole, ok := database.NormalizeRole(user.Role)
 	if !ok {
 		ErrorResponse(w, http.StatusForbidden, "Papel de usuário inválido")
@@ -107,7 +118,7 @@ func (h *AuthHandler) HandleTenantLogin(w http.ResponseWriter, r *http.Request) 
 			"user_id": user.ID.String(),
 			"email":   user.Email,
 			"role":    normRole,
-			"ip":      r.RemoteAddr,
+			"ip":      ip,
 		})
 	}
 

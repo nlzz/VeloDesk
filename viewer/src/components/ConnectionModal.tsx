@@ -5,29 +5,30 @@ import {
   Server,
   Zap,
   ArrowRight,
-  Eye,
-  EyeOff,
   History,
   AlertCircle,
   Loader2,
 } from 'lucide-react';
 
 interface ConnectionModalProps {
-  onConnect: (targetId: string, password: string, serverUrl: string) => void;
+  initialTargetId: string;
+  onConnect: (targetId: string, code: string, serverUrl: string) => void;
+  onClose: () => void;
   isConnecting: boolean;
   statusText: string;
   errorMessage: string | null;
 }
 
 export const ConnectionModal: React.FC<ConnectionModalProps> = ({
+  initialTargetId,
   onConnect,
+  onClose,
   isConnecting,
   statusText,
   errorMessage,
 }) => {
-  const [targetId, setTargetId] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const [targetId, setTargetId] = useState(initialTargetId);
+  const [code, setCode] = useState('');
   const [serverUrl, setServerUrl] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [recentIds, setRecentIds] = useState<string[]>([]);
@@ -71,7 +72,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanId = targetId.trim();
-    if (!cleanId || isConnecting) return;
+    if (!cleanId || code.length !== 6 || isConnecting) return;
 
     // Salva no histórico
     const updated = [cleanId, ...recentIds.filter((id) => id !== cleanId)].slice(0, 5);
@@ -82,7 +83,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
       // Ignora erro
     }
 
-    onConnect(cleanId, password, serverUrl);
+    onConnect(cleanId, code, serverUrl);
   };
 
   return (
@@ -118,7 +119,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
                 value={targetId}
                 onChange={handleIdChange}
                 disabled={isConnecting}
-                autoFocus
+                autoFocus={!initialTargetId}
                 className="w-full bg-slate-950 border border-slate-700/80 rounded-xl px-4 py-3.5 text-lg font-mono tracking-widest text-white placeholder-slate-600 focus:outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 transition-all"
               />
             </div>
@@ -142,30 +143,31 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
             )}
           </div>
 
-          {/* Campo: Senha do Host */}
+          {/* Campo: Código gerado pelo cliente */}
           <div className="space-y-2">
-            <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+            <label
+              htmlFor="access-code"
+              className="text-xs font-semibold text-slate-300 uppercase tracking-wider flex items-center gap-1.5"
+            >
               <KeyRound className="w-3.5 h-3.5 text-brand-400" />
-              Senha de Acesso (Opcional)
+              Código do cliente
             </label>
-            <div className="relative">
-              <input
-                type={showPassword ? 'text' : 'password'}
-                placeholder="Insira a senha se exigida pelo agente"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                disabled={isConnecting}
-                className="w-full bg-slate-950 border border-slate-700/80 rounded-xl pl-4 pr-11 py-3 text-sm text-white placeholder-slate-600 focus:outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 transition-all"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 p-1"
-                tabIndex={-1}
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
+            <input
+              id="access-code"
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder="000000"
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              disabled={isConnecting}
+              autoFocus={!!initialTargetId}
+              aria-describedby="access-code-help"
+              className="w-full bg-slate-950 border border-slate-700/80 rounded-xl px-4 py-3.5 text-lg font-mono tracking-widest text-white placeholder-slate-600 focus:outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 transition-all"
+            />
+            <p id="access-code-help" className="text-xs text-slate-400">
+              Peça ao cliente para clicar em <strong>Permitir acesso</strong> na janela do VeloDesk e informar os 6 números.
+            </p>
           </div>
 
           {/* Opções Avançadas de Servidor */}
@@ -212,7 +214,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
           {/* Botão de Ação */}
           <button
             type="submit"
-            disabled={isConnecting || !targetId.trim()}
+            disabled={isConnecting || !targetId.trim() || code.length !== 6}
             className="w-full bg-gradient-to-r from-brand-600 to-cyan-600 hover:from-brand-500 hover:to-cyan-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium py-3.5 px-4 rounded-xl shadow-lg shadow-brand-500/25 flex items-center justify-center gap-2 transition-all group"
           >
             {isConnecting ? (
@@ -227,15 +229,13 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
               </>
             )}
           </button>
-          {/* Link para Hub Enterprise / Multi-Tenant */}
-          <div className="pt-2 text-center">
-            <a
-              href="/t/default"
-              className="text-xs text-brand-400 hover:text-brand-300 underline underline-offset-4 transition-colors"
-            >
-              🏢 Acessar Painel Enterprise & Helpdesk (/t/:slug)
-            </a>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full text-xs text-slate-400 hover:text-slate-200 transition"
+          >
+            Voltar aos computadores
+          </button>
         </form>
 
         {/* Rodapé Informativo */}

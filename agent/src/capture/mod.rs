@@ -1,183 +1,187 @@
-//! Módulo unificado de captura de tela acelerada por GPU.
-//!
-//! Implementa a estratégia com prioridade 1 em Windows Graphics Capture (WGC)
-//! e fallback automático para DXGI Desktop Duplication API.
+//! Captura do monitor principal via DXGI Desktop Duplication.
 
-pub mod d3d11;
-pub mod dxgi;
-pub mod wgc;
-pub mod win32_interop;
+use windows::core::{Interface, Result};
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::*;
 
-use d3d11::D3D11Context;
-use dxgi::DxgiCapturer;
-use thiserror::Error;
-use wgc::WgcCapturer;
-use win32_interop::get_screen_dimensions;
-
-/// Erros gerais no pipeline de captura
-#[derive(Debug, Error)]
-pub enum CaptureError {
-    /// Falha no subsistema Direct3D 11
-    #[error("Erro D3D11: {0}")]
-    D3D11(#[from] d3d11::D3D11Error),
-    /// Falha no módulo DXGI
-    #[error("Erro DXGI: {0}")]
-    Dxgi(#[from] dxgi::DxgiCaptureError),
-    /// Falha no módulo WGC
-    #[error("Erro WGC: {0}")]
-    Wgc(#[from] wgc::WgcCaptureError),
-    /// Nenhum backend de captura disponível no ambiente atual
-    #[error("Nenhum backend de captura suportado")]
-    NoBackendAvailable,
-}
-
-/// Representa um frame de vídeo bruto em memória
-#[derive(Debug, Clone)]
-pub struct RawFrame {
-    /// Largura do frame em pixels
+/// Imagem em NV12, o formato que o codificador H.264 do Windows aceita. Lados sempre pares.
+#[derive(Default)]
+pub struct Frame {
     pub width: u32,
-    /// Altura do frame em pixels
     pub height: u32,
-    /// Linha de varredura (stride/pitch em bytes)
-    pub stride: u32,
-    /// Dados BGRA brutos
     pub data: Vec<u8>,
 }
 
-/// Contrato para subsistemas de captura de tela
-pub trait ScreenCapturer: Send {
-    /// Captura o próximo frame disponível
-    fn capture(&mut self) -> Result<Option<RawFrame>, CaptureError>;
-    /// Retorna a resolução nativa da captura
-    fn resolution(&self) -> (u32, u32);
-}
+impl Frame {
+    /// Converte BGRA para NV12 (BT.709, faixa limitada), reaproveitando a memória
+    fn update_from_bgra(&mut self, bgra: &[u8], pitch: usize, width: u32, height: u32) {
+        (self.width, self.height) = (width & !1, height & !1);
+        let (w, h) = (self.width as usize, self.height as usize);
+        self.data.resize(w * h * 3 / 2, 0);
+        let (luma, chroma) = self.data.split_at_mut(w * h);
 
-/// Capturador automático com fallback inteligente (WGC -> DXGI -> Simulação Sintética)
-pub struct AutoCapturer {
-    wgc: Option<WgcCapturer>,
-    dxgi: Option<DxgiCapturer>,
-    d3d11: D3D11Context,
-    width: u32,
-    height: u32,
-    mock_mode: bool,
-    synthetic_counter: u64,
-}
-
-impl AutoCapturer {
-    /// Instancia o capturador automático escolhendo o melhor backend disponível
-    pub fn new() -> Result<Self, CaptureError> {
-        let dims = get_screen_dimensions();
-        let d3d11 = D3D11Context::new()?;
-
-        let mut wgc_capturer = None;
-        if WgcCapturer::is_supported() {
-            if let Ok(cap) = WgcCapturer::new(d3d11.clone(), dims.width, dims.height) {
-                wgc_capturer = Some(cap);
+        for (y, out) in luma.chunks_exact_mut(w).enumerate() {
+            let row = &bgra[y * pitch..][..w * 4];
+            for (px, out) in row.as_chunks::<4>().0.iter().zip(out) {
+                let (b, g, r) = (px[0] as i32, px[1] as i32, px[2] as i32);
+                *out = (16 + ((11966 * r + 40254 * g + 4064 * b + 32768) >> 16)) as u8;
             }
         }
-
-        let mut dxgi_capturer = None;
-        if wgc_capturer.is_none() {
-            if let Ok(cap) = DxgiCapturer::new(d3d11.clone()) {
-                dxgi_capturer = Some(cap);
+        for (y, out) in chroma.chunks_exact_mut(w).enumerate() {
+            let top = &bgra[y * 2 * pitch..][..w * 4];
+            let bottom = &bgra[(y * 2 + 1) * pitch..][..w * 4];
+            let rows = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+            for ((t, d), out) in rows.zip(out.as_chunks_mut::<2>().0) {
+                let sum = |c: usize| t[c] as i32 + t[c + 4] as i32 + d[c] as i32 + d[c + 4] as i32;
+                let (b, g, r) = (sum(0), sum(1), sum(2)); // quatro pixels: divide por 4 no deslocamento
+                out[0] = (128 + ((-6595 * r - 22189 * g + 28784 * b + 131072) >> 18)) as u8;
+                out[1] = (128 + ((28784 * r - 26145 * g - 2639 * b + 131072) >> 18)) as u8;
             }
         }
+    }
+}
 
-        let mock_mode = wgc_capturer.is_none() && dxgi_capturer.is_none();
+/// Captura o monitor principal e guarda a última imagem
+// shortcut: só o monitor principal, em pé e sem o ponteiro do mouse; ampliar quando um atendimento precisar.
+pub struct ScreenCapturer {
+    source: Option<Source>,
+    frame: Frame,
+}
 
+impl ScreenCapturer {
+    /// Abre a captura; falha se não houver monitor ou permissão
+    pub fn new() -> Result<Self> {
         Ok(Self {
-            wgc: wgc_capturer,
-            dxgi: dxgi_capturer,
-            d3d11,
-            width: dims.width,
-            height: dims.height,
-            mock_mode,
-            synthetic_counter: 0,
+            source: Some(Source::open()?),
+            frame: Frame::default(),
         })
     }
 
-    /// Força o modo de captura sintética (útil para testes isolados)
-    pub fn new_mock(width: u32, height: u32) -> Result<Self, CaptureError> {
-        let d3d11 = D3D11Context::new()?;
-        Ok(Self {
-            wgc: None,
-            dxgi: None,
-            d3d11,
-            width,
-            height,
-            mock_mode: true,
-            synthetic_counter: 0,
-        })
+    /// Última imagem capturada; vazia antes da primeira
+    pub fn frame(&self) -> &Frame {
+        &self.frame
     }
 
-    /// Gera um frame sintético quando não há monitor físico ativo
-    fn generate_synthetic_frame(&mut self) -> RawFrame {
-        self.synthetic_counter = self.synthetic_counter.wrapping_add(1);
-        let color = ((self.synthetic_counter % 255) as u8).max(30);
-
-        let stride = self.width * 4;
-        let total_size = (stride * self.height) as usize;
-        let mut data = vec![0u8; total_size];
-
-        // Preenche com padrão gradiente BGRA
-        for y in 0..self.height {
-            for x in 0..self.width {
-                let idx = ((y * stride) + (x * 4)) as usize;
-                data[idx] = color; // B
-                data[idx + 1] = ((x * 255) / self.width) as u8; // G
-                data[idx + 2] = ((y * 255) / self.height) as u8; // R
-                data[idx + 3] = 255; // A
+    /// Espera uma mudança na tela por até `timeout_ms` e diz se há imagem nova
+    pub fn capture(&mut self, timeout_ms: u32) -> Result<bool> {
+        let source = match &mut self.source {
+            Some(source) => source,
+            None => self.source.insert(Source::open()?),
+        };
+        match source.capture(timeout_ms, &mut self.frame) {
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => Ok(false),
+            Err(e) => {
+                // UAC, tela bloqueada e troca de resolução invalidam a captura: reabre na próxima chamada.
+                self.source = None;
+                Err(e)
             }
-        }
-
-        RawFrame {
-            width: self.width,
-            height: self.height,
-            stride,
-            data,
+            changed => changed,
         }
     }
 }
 
-impl ScreenCapturer for AutoCapturer {
-    fn capture(&mut self) -> Result<Option<RawFrame>, CaptureError> {
-        if self.mock_mode {
-            return Ok(Some(self.generate_synthetic_frame()));
-        }
+struct Source {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    duplication: IDXGIOutputDuplication,
+    /// Cópia legível pela CPU, com o tamanho da tela
+    staging: Option<(ID3D11Texture2D, D3D11_TEXTURE2D_DESC)>,
+}
 
-        if let Some(wgc) = &mut self.wgc {
-            if let Ok(Some(tex)) = wgc.capture_frame() {
-                let frame = self
-                    .d3d11
-                    .read_staging_texture(&tex, |bytes, stride| RawFrame {
-                        width: self.width,
-                        height: self.height,
-                        stride,
-                        data: bytes.to_vec(),
-                    })?;
-                return Ok(Some(frame));
+impl Source {
+    fn open() -> Result<Self> {
+        // SAFETY: interfaces COM recém-criadas e ponteiros de saída locais.
+        unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+            let adapters = (0..).map_while(|i| factory.EnumAdapters1(i).ok());
+            for adapter in adapters {
+                for output in (0..).map_while(|i| adapter.EnumOutputs(i).ok()) {
+                    let area = output.GetDesc()?.DesktopCoordinates;
+                    // O Windows põe o monitor principal na origem da área de trabalho.
+                    if (area.left, area.top) == (0, 0) {
+                        return Self::duplicate(&adapter, &output);
+                    }
+                }
             }
+            Err(DXGI_ERROR_NOT_FOUND.into())
         }
-
-        if let Some(dxgi) = &mut self.dxgi {
-            if let Ok(Some(tex)) = dxgi.capture_frame(16) {
-                let frame = self
-                    .d3d11
-                    .read_staging_texture(&tex, |bytes, stride| RawFrame {
-                        width: self.width,
-                        height: self.height,
-                        stride,
-                        data: bytes.to_vec(),
-                    })?;
-                return Ok(Some(frame));
-            }
-        }
-
-        Ok(None)
     }
 
-    fn resolution(&self) -> (u32, u32) {
-        (self.width, self.height)
+    /// O dispositivo precisa ser da mesma placa que desenha o monitor
+    unsafe fn duplicate(adapter: &IDXGIAdapter1, output: &IDXGIOutput) -> Result<Self> {
+        let (mut device, mut context) = (None, None);
+        D3D11CreateDevice(
+            adapter,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )?;
+        let (Some(device), Some(context)) = (device, context) else {
+            return Err(DXGI_ERROR_NOT_FOUND.into());
+        };
+        let duplication = output.cast::<IDXGIOutput1>()?.DuplicateOutput(&device)?;
+        Ok(Self {
+            device,
+            context,
+            duplication,
+            staging: None,
+        })
+    }
+
+    fn capture(&mut self, timeout_ms: u32, frame: &mut Frame) -> Result<bool> {
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut resource = None;
+        // SAFETY: cada quadro adquirido é liberado antes de retornar.
+        unsafe {
+            self.duplication
+                .AcquireNextFrame(timeout_ms, &mut info, &mut resource)?;
+            // Sem apresentação nova, só o ponteiro se mexeu.
+            let changed = info.LastPresentTime != 0 || frame.data.is_empty();
+            let copied = match resource {
+                Some(resource) if changed => self.copy(&resource, frame).map(|()| true),
+                _ => Ok(false),
+            };
+            self.duplication.ReleaseFrame()?;
+            copied
+        }
+    }
+
+    unsafe fn copy(&mut self, resource: &IDXGIResource, frame: &mut Frame) -> Result<()> {
+        let screen: ID3D11Texture2D = resource.cast()?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        screen.GetDesc(&mut desc);
+        let size = |d: &D3D11_TEXTURE2D_DESC| (d.Width, d.Height, d.Format);
+        if !matches!(&self.staging, Some((_, current)) if size(current) == size(&desc)) {
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            desc.MiscFlags = 0;
+            let mut texture = None;
+            self.device
+                .CreateTexture2D(&desc, None, Some(&mut texture))?;
+            self.staging = texture.map(|t| (t, desc));
+        }
+        let Some((staging, _)) = &self.staging else {
+            return Err(DXGI_ERROR_NOT_FOUND.into());
+        };
+
+        self.context.CopyResource(staging, &screen);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        self.context
+            .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        let pitch = mapped.RowPitch as usize;
+        let bgra =
+            std::slice::from_raw_parts(mapped.pData as *const u8, pitch * desc.Height as usize);
+        frame.update_from_bgra(bgra, pitch, desc.Width, desc.Height);
+        self.context.Unmap(staging, 0);
+        Ok(())
     }
 }
 
@@ -186,23 +190,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_auto_capturer_creation() {
-        let capturer = AutoCapturer::new();
-        assert!(
-            capturer.is_ok(),
-            "AutoCapturer creation failed: {:?}",
-            capturer.err()
-        );
+    fn converts_known_colors_and_ignores_row_padding() {
+        // Uma linha de 4 pixels: dois brancos e dois vermelhos, com 8 bytes de sobra no fim.
+        let mut row = [[255, 255, 255, 255]; 2].concat();
+        row.extend([[0, 0, 255, 255]; 2].concat());
+        row.extend([99; 8]);
+        let mut frame = Frame::default();
+        frame.update_from_bgra(&row.repeat(3), 24, 4, 3); // altura ímpar: a última linha sai
+
+        assert_eq!((frame.width, frame.height), (4, 2));
+        assert_eq!(frame.data[..8], [235, 235, 63, 63, 235, 235, 63, 63]);
+        assert_eq!(frame.data[8..], [128, 128, 102, 240]);
     }
 
     #[test]
-    fn test_mock_capturer_frame() {
-        let mut capturer = AutoCapturer::new_mock(640, 480).expect("mock creation failed");
-        let frame = capturer.capture().expect("capture failed");
-        assert!(frame.is_some());
-        let f = frame.unwrap();
-        assert_eq!(f.width, 640);
-        assert_eq!(f.height, 480);
-        assert_eq!(f.data.len(), 640 * 480 * 4);
+    fn captures_the_main_monitor() {
+        // Sem monitor (servidor de integração), não há o que capturar.
+        let Ok(mut capturer) = ScreenCapturer::new() else {
+            return;
+        };
+        let got = (0..20).any(|_| capturer.capture(100).unwrap_or(false));
+        assert!(got, "nenhuma imagem em 2 segundos");
+        let frame = capturer.frame();
+        assert_eq!(
+            frame.data.len(),
+            (frame.width * frame.height * 3 / 2) as usize
+        );
+        assert!(
+            frame.data.iter().any(|p| *p != frame.data[0]),
+            "a imagem veio vazia"
+        );
     }
 }

@@ -37,11 +37,26 @@ func TestPostgresTenantIsolation(t *testing.T) {
 		if err := store.CreateTenant(ctx, tenant); err != nil {
 			t.Fatal(err)
 		}
-		device := &database.Device{TenantID: tenant.ID, AgentID: agentID, Hostname: "pc"}
-		if err := store.UpsertDevice(ctx, device); err != nil {
+		device := &database.Device{TenantID: tenant.ID, AgentID: agentID, Hostname: "pc", SecretHash: tenant.Slug}
+		if err := store.CreateDevice(ctx, device); err != nil {
 			t.Fatal(err)
 		}
 		tenants[i], devices[i] = tenant.ID, device.ID
+
+		if err := store.TouchDevice(ctx, tenant.ID, device.ID, "pc-novo"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.GetDeviceByIDGlobal(ctx, device.ID)
+		if err != nil || got.TenantID != tenant.ID || got.SecretHash != tenant.Slug || got.Hostname != "pc-novo" {
+			t.Fatalf("a autenticação do terminal depende da busca global: %+v (%v)", got, err)
+		}
+		repeated := &database.Device{TenantID: tenant.ID, AgentID: agentID, Hostname: "intruso"}
+		if err := store.CreateDevice(ctx, repeated); !errors.Is(err, database.ErrAlreadyExists) {
+			t.Fatalf("um código repetido não pode substituir o terminal existente: %v", err)
+		}
+	}
+	if _, err := store.GetDeviceByIDGlobal(ctx, uuid.New()); !errors.Is(err, database.ErrNotFound) {
+		t.Fatalf("esperava ErrNotFound: %v", err)
 	}
 
 	for i, tenantID := range tenants {

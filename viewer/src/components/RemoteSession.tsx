@@ -13,6 +13,7 @@ interface RemoteSessionProps {
   onDisconnect: () => void;
   onOpenChat?: () => void;
   onOpenFileTransfer?: () => void;
+  onOpenAssistant?: () => void;
 }
 
 export const RemoteSession: React.FC<RemoteSessionProps> = ({
@@ -24,6 +25,7 @@ export const RemoteSession: React.FC<RemoteSessionProps> = ({
   onDisconnect,
   onOpenChat,
   onOpenFileTransfer,
+  onOpenAssistant,
 }) => {
   const [scaleMode, setScaleMode] = useState<'contain' | 'original' | 'fill'>('contain');
 
@@ -39,6 +41,7 @@ export const RemoteSession: React.FC<RemoteSessionProps> = ({
         onDisconnect={onDisconnect}
         onOpenChat={onOpenChat}
         onOpenFileTransfer={onOpenFileTransfer}
+        onOpenAssistant={onOpenAssistant}
       />
 
       {/* Área Central de Visualização e Captura de Input */}

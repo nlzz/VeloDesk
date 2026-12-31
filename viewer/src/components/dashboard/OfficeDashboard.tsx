@@ -8,9 +8,11 @@ import { ConnectionModal } from '../ConnectionModal';
 import { RemoteSession } from '../RemoteSession';
 import { InSessionChat, ChatMessage } from '../InSessionChat';
 import { FileTransferModal } from '../FileTransferModal';
+import { AssistantModal } from '../AssistantModal';
 import { SignalingClient } from '../../services/signaling';
 import { WebRTCClient } from '../../services/webrtc';
 import { InputMessage } from '../../protocol/input';
+import { AssistReportMessage } from '../../protocol/signaling';
 import { WebRTCStatsSummary } from '../../services/stats';
 import {
   api,
@@ -21,21 +23,13 @@ import {
   DeviceTag,
   HelpdeskTicket,
 } from '../../services/api';
-import { canViewAudit } from '../../utils/roles';
+import { canViewAudit, isPlatformProviderRole } from '../../utils/roles';
 
-async function calculateSha256(str: string): Promise<string> {
-  if (!str) return '';
-  try {
-    const encoder = new TextEncoder();
-    const data = encoder.encode(str);
-    const hash = await crypto.subtle.digest('SHA-256', data);
-    return Array.from(new Uint8Array(hash))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-  } catch {
-    return str;
-  }
-}
+const END_REASONS: Record<string, string> = {
+  client_ended: 'O cliente encerrou o acesso.',
+  peer_disconnected: 'O computador do cliente se desconectou.',
+  agent_error: 'O computador do cliente não conseguiu transmitir a tela.',
+};
 
 interface OfficeDashboardProps {
   defaultTab?: DashboardTab;
@@ -67,6 +61,8 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
   // Ferramentas em Sessão (Chat & Transferência de Arquivos)
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [isFileTransferOpen, setIsFileTransferOpen] = useState(false);
+  const [isAssistantOpen, setIsAssistantOpen] = useState(false);
+  const [assistAnswer, setAssistAnswer] = useState<AssistReportMessage | null>(null);
   const [sessionChatMessages, setSessionChatMessages] = useState<ChatMessage[]>([]);
 
   const signalingRef = useRef<SignalingClient | null>(null);
@@ -163,9 +159,10 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
         }
       },
       onDisconnect: (msg) => {
-        setErrorMessage(`Sessão finalizada pelo host: ${msg.reason || 'Desconectado'}`);
+        setErrorMessage(END_REASONS[msg.reason ?? ''] ?? 'A sessão foi encerrada.');
         disconnectSession();
       },
+      onAssistReport: setAssistAnswer,
       onError: () => {
         setErrorMessage('Não foi possível conectar ao servidor de sinalização.');
         disconnectSession();
@@ -207,19 +204,18 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
     };
   }, []);
 
-  // [ Conectar ] Dispara a conexão para o Agent ID informado
-  const handleConnect = async (agentId: string, password?: string, overrideUrl?: string) => {
+  // [ Conectar ] Abre a tela que pede o código gerado pelo cliente
+  const askForCode = (agentId: string) => {
+    setErrorMessage(null);
+    setTargetId(agentId);
+    setActiveTab('direct');
+  };
+
+  const handleConnect = async (agentId: string, code: string, targetWsUrl: string) => {
     setErrorMessage(null);
     setTargetId(agentId);
     setSessionState('connecting');
     setStatusText('Conectando ao servidor de sinalização...');
-
-    const token = api.getToken() || '';
-    const baseWs =
-      window.location.protocol === 'https:'
-        ? `wss://${window.location.host}/ws`
-        : `ws://${window.location.host}/ws`;
-    const targetWsUrl = overrideUrl || `${baseWs}?token=${encodeURIComponent(token)}`;
 
     try {
       const signaling = signalingRef.current;
@@ -227,9 +223,7 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
 
       await signaling.connect(targetWsUrl);
       setStatusText(`Solicitando controle remoto ao Host ${agentId}...`);
-
-      const passHash = password ? await calculateSha256(password) : undefined;
-      signaling.sendConnectRequest(agentId, passHash, user?.name || 'Técnico VeloDesk');
+      signaling.sendConnectRequest(agentId, code);
     } catch (err) {
       console.error('[Dashboard] Falha ao iniciar conexão:', err);
       setErrorMessage('Falha ao conectar no servidor. Verifique a rede e o token.');
@@ -254,6 +248,7 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
     setSessionState('idle');
     setIsChatOpen(false);
     setIsFileTransferOpen(false);
+    setIsAssistantOpen(false);
   }, []);
 
   // Handlers de Input e Teclado
@@ -268,6 +263,14 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
       webrtcRef.current.sendSpecialShortcut(shortcut as any);
     }
   }, []);
+
+  // Cada abertura pede um diagnóstico novo: o cliente é avisado e o envio, auditado
+  const handleOpenAssistant = () => {
+    if (!currentSessionIdRef.current) return;
+    setAssistAnswer(null);
+    setIsAssistantOpen(true);
+    signalingRef.current?.sendAssistRequest(currentSessionIdRef.current);
+  };
 
   // Chat em Sessão
   const handleSendChatMessage = (text: string) => {
@@ -324,6 +327,7 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
           onDisconnect={disconnectSession}
           onOpenChat={() => setIsChatOpen(!isChatOpen)}
           onOpenFileTransfer={() => setIsFileTransferOpen(true)}
+          onOpenAssistant={isPlatformProviderRole(user?.role) ? handleOpenAssistant : undefined}
         />
 
         <InSessionChat
@@ -338,6 +342,8 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
           onClose={() => setIsFileTransferOpen(false)}
           onSendFile={handleSendFile}
         />
+
+        {isAssistantOpen && <AssistantModal answer={assistAnswer} onClose={() => setIsAssistantOpen(false)} />}
       </div>
     );
   }
@@ -404,10 +410,11 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
             devices={devices}
             groups={groups}
             tags={tags}
-            onConnect={(agentId) => handleConnect(agentId)}
+            onConnect={askForCode}
             isLoading={isLoadingDashboard}
             onRefresh={loadDashboardData}
             tenant={tenant}
+            role={user?.role}
           />
         )}
 
@@ -415,7 +422,7 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
         {activeTab === 'helpdesk' && (
           <HelpdeskView
             tickets={tickets}
-            onConnectToTicket={(agentId) => handleConnect(agentId)}
+            onConnectToTicket={askForCode}
             onRefresh={loadDashboardData}
             currentTechName={user?.name || 'Técnico'}
           />
@@ -428,7 +435,12 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
         {activeTab === 'direct' && (
           <div className="max-w-md mx-auto pt-8">
             <ConnectionModal
+              initialTargetId={targetId}
               onConnect={handleConnect}
+              onClose={() => {
+                setErrorMessage(null);
+                setActiveTab('devices');
+              }}
               isConnecting={false}
               statusText={statusText}
               errorMessage={errorMessage}

@@ -18,10 +18,14 @@ import {
   Folder,
   FolderPlus,
   Download,
+  Shield,
   Laptop,
 } from 'lucide-react';
 import { RemoteDevice, DeviceGroup, DeviceTag, TenantInfo } from '../../services/api';
 import { DeviceActionModals } from './DeviceActionModals';
+import { EnrollmentModal } from './EnrollmentModal';
+import { GrantModal } from './GrantModal';
+import { canEnrollDevices, normalizeRole } from '../../utils/roles';
 
 interface DevicesViewProps {
   devices: RemoteDevice[];
@@ -31,6 +35,7 @@ interface DevicesViewProps {
   isLoading: boolean;
   onRefresh?: () => void;
   tenant?: TenantInfo | null;
+  role?: string;
 }
 
 export const DevicesView: React.FC<DevicesViewProps> = ({
@@ -41,6 +46,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   isLoading,
   onRefresh,
   tenant,
+  role,
 }) => {
   const [globalFilter, setGlobalFilter] = useState('');
   const [selectedGroup, setSelectedGroup] = useState<string>('all');
@@ -50,7 +56,9 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   // Estados de Modais Rápidos
   const [isNewGroupOpen, setIsNewGroupOpen] = useState(false);
   const [isNewTagOpen, setIsNewTagOpen] = useState(false);
-  const [isInstallerOpen, setIsInstallerOpen] = useState(false);
+  const [isEnrollmentOpen, setIsEnrollmentOpen] = useState(false);
+  const canEnroll = canEnrollDevices(role);
+  const [isGrantOpen, setIsGrantOpen] = useState(false);
 
   // Filtra dispositivos por grupo e tag antes de alimentar a tabela
   const filteredData = useMemo(() => {
@@ -257,16 +265,26 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             <span>+ Nova Tag</span>
           </button>
 
-          {/* Botão 📥 Baixar Instalador / Conectar Máquina */}
-          <button
-            type="button"
-            onClick={() => setIsInstallerOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-blue-600 via-indigo-600 to-indigo-700 hover:from-blue-500 hover:to-indigo-600 text-white shadow-lg shadow-indigo-500/25 transition cursor-pointer"
-            title="Baixar instalador do agente para conectar computadores a este escritório"
-          >
-            <Download className="w-4 h-4" />
-            <span>📥 Baixar Instalador / Conectar Máquina</span>
-          </button>
+          {normalizeRole(role) === 'COMPANY_ADMIN' && (
+            <button
+              type="button"
+              onClick={() => setIsGrantOpen(true)}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+            >
+              <Shield className="w-4 h-4 text-amber-400" />
+              <span>Liberar suporte master</span>
+            </button>
+          )}
+          {canEnroll && (
+            <button
+              type="button"
+              onClick={() => setIsEnrollmentOpen(true)}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-blue-600 via-indigo-600 to-indigo-700 hover:from-blue-500 hover:to-indigo-600 text-white shadow-lg shadow-indigo-500/25 transition cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>Conectar computador</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -284,7 +302,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               Nenhum computador conectado ao escritório ainda
             </h3>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Conecte sua primeira máquina em menos de 2 minutos. O agente VeloDesk opera silenciosamente em segundo plano, com suporte a UAC e conexão P2P de alta performance.
+              Gere um link de cadastro e envie para quem está no computador que você vai atender.
             </p>
           </div>
 
@@ -294,9 +312,9 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               <div className="w-7 h-7 rounded-lg bg-blue-500/20 text-blue-400 font-bold text-xs flex items-center justify-center border border-blue-500/30">
                 1
               </div>
-              <h4 className="text-xs font-bold text-slate-200">Baixe o instalador</h4>
+              <h4 className="text-xs font-bold text-slate-200">Gere o link</h4>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Baixe o instalador personalizado pré-vinculado ao escritório <span className="text-blue-400 font-mono font-semibold">{tenant?.slug || 'simcontabil'}</span>.
+                Escolha a empresa dona do computador. O link já leva o cadastro certo.
               </p>
             </div>
 
@@ -304,9 +322,9 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               <div className="w-7 h-7 rounded-lg bg-indigo-500/20 text-indigo-400 font-bold text-xs flex items-center justify-center border border-indigo-500/30">
                 2
               </div>
-              <h4 className="text-xs font-bold text-slate-200">Execute no cliente</h4>
+              <h4 className="text-xs font-bold text-slate-200">Envie ao cliente</h4>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Execute com 2 cliques na máquina do cliente. O serviço Windows é registrado automaticamente com privilégios de sistema.
+                A pessoa abre o link, baixa o arquivo e o executa com dois cliques.
               </p>
             </div>
 
@@ -316,21 +334,23 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               </div>
               <h4 className="text-xs font-bold text-slate-200">Pronto para conexão</h4>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                A máquina surgirá automaticamente nesta tela com status ONLINE, pronta para suporte e controle remoto imediato.
+                O computador aparece nesta tela como ONLINE enquanto o programa estiver aberto.
               </p>
             </div>
           </div>
 
           {/* Botões de Ação do Card */}
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={() => setIsInstallerOpen(true)}
-              className="px-6 py-3 rounded-xl text-xs font-bold bg-gradient-to-r from-blue-600 via-indigo-600 to-indigo-700 hover:from-blue-500 hover:to-indigo-600 text-white shadow-xl shadow-indigo-500/30 transition flex items-center gap-2 cursor-pointer"
-            >
-              <Download className="w-4 h-4" />
-              <span>📥 Baixar Instalador do Escritório Agora</span>
-            </button>
+            {canEnroll && (
+              <button
+                type="button"
+                onClick={() => setIsEnrollmentOpen(true)}
+                className="px-6 py-3 rounded-xl text-xs font-bold bg-gradient-to-r from-blue-600 via-indigo-600 to-indigo-700 hover:from-blue-500 hover:to-indigo-600 text-white shadow-xl shadow-indigo-500/30 transition flex items-center gap-2 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Conectar computador</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -488,10 +508,9 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
       )}
 
       {/* ========================================================================= */}
-      {/* 5. MODAIS DE AÇÕES RÁPIDAS (NOVO GRUPO, NOVA TAG, INSTALADOR) */}
+      {/* 5. MODAIS DE AÇÕES RÁPIDAS (NOVO GRUPO, NOVA TAG, CONECTAR COMPUTADOR) */}
       {/* ========================================================================= */}
       <DeviceActionModals
-        tenant={tenant}
         groups={groups}
         isNewGroupOpen={isNewGroupOpen}
         onCloseNewGroup={() => setIsNewGroupOpen(false)}
@@ -499,9 +518,9 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         isNewTagOpen={isNewTagOpen}
         onCloseNewTag={() => setIsNewTagOpen(false)}
         onTagCreated={() => onRefresh?.()}
-        isInstallerOpen={isInstallerOpen}
-        onCloseInstaller={() => setIsInstallerOpen(false)}
       />
+      {isEnrollmentOpen && <EnrollmentModal tenant={tenant} role={role} onClose={() => setIsEnrollmentOpen(false)} />}
+      {isGrantOpen && <GrantModal onClose={() => setIsGrantOpen(false)} />}
     </div>
   );
 };

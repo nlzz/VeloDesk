@@ -323,7 +323,7 @@ func (s *MemoryStore) ListTags(ctx context.Context, tenantID uuid.UUID) ([]Tag, 
 }
 
 // Devices
-func (s *MemoryStore) UpsertDevice(ctx context.Context, device *Device) error {
+func (s *MemoryStore) CreateDevice(ctx context.Context, device *Device) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -350,30 +350,10 @@ func (s *MemoryStore) UpsertDevice(ctx context.Context, device *Device) error {
 	}
 
 	now := time.Now().UTC()
-	var foundID uuid.UUID
-	for id, d := range s.devices {
+	for _, d := range s.devices {
 		if d.TenantID == device.TenantID && d.AgentID == device.AgentID {
-			foundID = id
-			break
+			return ErrAlreadyExists
 		}
-	}
-
-	if foundID != uuid.Nil {
-		existing := s.devices[foundID]
-		existing.Hostname = device.Hostname
-		existing.OSInfo = device.OSInfo
-		existing.Status = device.Status
-		existing.TerminalProfile = device.TerminalProfile
-		existing.ClientCompanyID = device.ClientCompanyID
-		existing.AssignedEmployeeUserID = device.AssignedEmployeeUserID
-		existing.LastSeen = now
-		existing.UpdatedAt = now
-		if device.GroupID != nil {
-			existing.GroupID = device.GroupID
-		}
-		s.devices[foundID] = existing
-		*device = existing
-		return nil
 	}
 
 	if device.ID == uuid.Nil {
@@ -384,6 +364,31 @@ func (s *MemoryStore) UpsertDevice(ctx context.Context, device *Device) error {
 	device.LastSeen = now
 	s.devices[device.ID] = *device
 	return nil
+}
+
+func (s *MemoryStore) TouchDevice(ctx context.Context, tenantID, deviceID uuid.UUID, hostname string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.devices[deviceID]
+	if !ok || d.TenantID != tenantID {
+		return ErrNotFound
+	}
+	d.Hostname = hostname
+	d.LastSeen = time.Now().UTC()
+	s.devices[deviceID] = d
+	return nil
+}
+
+func (s *MemoryStore) GetDeviceByIDGlobal(ctx context.Context, deviceID uuid.UUID) (*Device, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	d, ok := s.devices[deviceID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return &d, nil
 }
 
 func (s *MemoryStore) GetDeviceByID(ctx context.Context, tenantID, deviceID uuid.UUID) (*Device, error) {

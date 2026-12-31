@@ -48,6 +48,7 @@ func (h *BreakGlassHandler) HandleGrants(w http.ResponseWriter, r *http.Request)
 	case http.MethodPost:
 		var req struct {
 			ProviderUserID uuid.UUID `json:"provider_user_id"`
+			ProviderEmail  string    `json:"provider_email"` // alternativa ao ID, que o administrador não conhece
 			Scope          string    `json:"scope"`
 			Reason         string    `json:"reason"`
 			TTLMinutes     int       `json:"ttl_minutes"`
@@ -58,6 +59,14 @@ func (h *BreakGlassHandler) HandleGrants(w http.ResponseWriter, r *http.Request)
 		}
 		req.Scope = strings.ToUpper(strings.TrimSpace(req.Scope))
 		req.Reason = strings.TrimSpace(req.Reason)
+		if email := strings.ToLower(strings.TrimSpace(req.ProviderEmail)); email != "" {
+			provider, err := h.store.GetUserByEmailGlobal(r.Context(), email)
+			if err != nil || !database.IsPlatformProviderRole(provider.Role) {
+				ErrorResponse(w, http.StatusBadRequest, "Este e-mail não é de um usuário master da plataforma")
+				return
+			}
+			req.ProviderUserID = provider.ID
+		}
 		if req.ProviderUserID == uuid.Nil || !database.IsValidBreakGlassScope(req.Scope) || req.Reason == "" {
 			ErrorResponse(w, http.StatusBadRequest, "provider_user_id, scope válido e reason são obrigatórios")
 			return

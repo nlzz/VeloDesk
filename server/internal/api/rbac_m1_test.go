@@ -68,9 +68,9 @@ func TestM1RBACStrictIsolationAndBreakGlass(t *testing.T) {
 	devXYZ := &database.Device{TenantID: tenant.ID, AgentID: "XYZ-01", Hostname: "PC-XYZ", Status: "ONLINE", TerminalProfile: database.TerminalProfileClientOnDemand, ClientCompanyID: &ccXYZ.ID}
 	devWZ := &database.Device{TenantID: tenant.ID, AgentID: "WZ-01", Hostname: "PC-WZ", Status: "ONLINE", TerminalProfile: database.TerminalProfileClientOnDemand, ClientCompanyID: &ccWZ.ID}
 	devCorp := &database.Device{TenantID: tenant.ID, AgentID: "CORP-01", Hostname: "PC-CORP", Status: "ONLINE", TerminalProfile: database.TerminalProfileCorporateManaged}
-	_ = store.UpsertDevice(ctx, devXYZ)
-	_ = store.UpsertDevice(ctx, devWZ)
-	_ = store.UpsertDevice(ctx, devCorp)
+	_ = store.CreateDevice(ctx, devXYZ)
+	_ = store.CreateDevice(ctx, devWZ)
+	_ = store.CreateDevice(ctx, devCorp)
 
 	// Grupos e tags segregados
 	_ = store.CreateDeviceGroup(ctx, &database.DeviceGroup{TenantID: tenant.ID, Name: "Diretoria", TerminalProfile: database.TerminalProfileCorporateManaged})
@@ -96,14 +96,13 @@ func TestM1RBACStrictIsolationAndBreakGlass(t *testing.T) {
 		return rr
 	}
 
-	// Critério 1: SUPPORT_AGENT recebe 403 em auditoria, monitoramento, admin e POST /devices
+	// Critério 1: SUPPORT_AGENT recebe 403 em auditoria, monitoramento e admin
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/audit/events"},
 		{http.MethodGet, "/api/v1/audit/verify"},
 		{http.MethodGet, "/api/v1/monitoring/policy"},
 		{http.MethodGet, "/api/v1/admin/users"},
 		{http.MethodGet, "/api/v1/admin/tenants"},
-		{http.MethodPost, "/api/v1/devices"},
 	} {
 		rr := req(tc.method, tc.path, supportTok, map[string]string{"agent_id": "X", "hostname": "Y"}, nil)
 		if rr.Code != http.StatusForbidden {
@@ -168,9 +167,6 @@ func TestM1RBACStrictIsolationAndBreakGlass(t *testing.T) {
 	if rr := req(http.MethodGet, "/api/v1/audit/events", auditorTok, nil, nil); rr.Code != http.StatusOK {
 		t.Errorf("CORPORATE_AUDITOR GET /audit/events: esperava 200, obteve %d", rr.Code)
 	}
-	if rr := req(http.MethodPost, "/api/v1/sessions", auditorTok, map[string]string{"session_id": "s1", "agent_id": "CORP-01"}, nil); rr.Code != http.StatusForbidden {
-		t.Errorf("CORPORATE_AUDITOR POST /sessions: esperava 403, obteve %d", rr.Code)
-	}
 
 	// Critério 6: /ws/hub rejeita conexão anônima apenas com ?tenant=<slug>
 	wsAnonRR := req(http.MethodGet, "/ws/hub?tenant="+tenant.Slug, "", nil, nil)
@@ -199,6 +195,27 @@ func TestM1RBACStrictIsolationAndBreakGlass(t *testing.T) {
 
 	if rr := req(http.MethodGet, "/api/v1/audit/events", providerTok, nil, headers); rr.Code != http.StatusOK {
 		t.Fatalf("PLATFORM_PROVIDER com break-glass em /audit/events: esperava 200, obteve %d %s", rr.Code, rr.Body.String())
+	}
+
+	// O administrador conhece o e-mail do provedor, não o ID; e só um provedor pode ser liberado.
+	byEmail := func(email string) int {
+		return req(http.MethodPost, "/api/v1/break-glass/grants", adminTok, map[string]interface{}{
+			"provider_email": email, "scope": database.BreakGlassScopeSupportDiagnostics, "reason": "Impressora fora do ar",
+		}, nil).Code
+	}
+	for _, email := range []string{"agent1@alfa.com", "ninguem@velodesk.global", ""} {
+		if code := byEmail(email); code != http.StatusBadRequest {
+			t.Errorf("liberação para %q: esperava 400, obteve %d", email, code)
+		}
+	}
+	if rr := req(http.MethodGet, "/api/v1/devices", providerTok, nil, headers); rr.Code != http.StatusForbidden {
+		t.Errorf("provedor sem liberação de suporte em /devices: esperava 403, obteve %d", rr.Code)
+	}
+	if code := byEmail("  Provider@VeloDesk.global "); code != http.StatusCreated {
+		t.Fatalf("liberação por e-mail: esperava 201, obteve %d", code)
+	}
+	if rr := req(http.MethodGet, "/api/v1/devices", providerTok, nil, headers); rr.Code != http.StatusOK {
+		t.Errorf("provedor liberado em /devices: esperava 200, obteve %d", rr.Code)
 	}
 
 	events, _ := store.ListAuditEvents(ctx, tenant.ID)
@@ -242,17 +259,16 @@ func TestM1RBACStrictIsolationAndBreakGlass(t *testing.T) {
 	}
 
 	// Sessões e transferências segregadas por perfil e carteira
-	if rr := req(http.MethodPost, "/api/v1/sessions", supportTok, map[string]string{"session_id": "sess-xyz", "agent_id": "XYZ-01"}, nil); rr.Code != http.StatusCreated {
-		t.Fatalf("SUPPORT_AGENT iniciando sessão em XYZ-01: esperava 201, obteve %d (%s)", rr.Code, rr.Body.String())
+	for _, s := range []database.SessionLog{
+		{TenantID: tenant.ID, SessionID: "sess-xyz", AgentID: "XYZ-01", TerminalProfile: devXYZ.TerminalProfile, ClientCompanyID: &ccXYZ.ID, Status: "ACTIVE"},
+		{TenantID: tenant.ID, SessionID: "sess-corp", AgentID: "CORP-01", TerminalProfile: devCorp.TerminalProfile, Status: "ACTIVE"},
+	} {
+		if err := store.CreateSession(ctx, &s); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if rr := req(http.MethodPost, "/api/v1/sessions", supportTok, map[string]string{"session_id": "sess-wz-bad", "agent_id": "WZ-01"}, nil); rr.Code != http.StatusForbidden {
-		t.Errorf("SUPPORT_AGENT iniciando sessão fora da carteira (WZ-01): esperava 403, obteve %d", rr.Code)
-	}
-	if rr := req(http.MethodPost, "/api/v1/sessions", supportTok, map[string]string{"session_id": "sess-corp-bad", "agent_id": "CORP-01"}, nil); rr.Code != http.StatusForbidden {
-		t.Errorf("SUPPORT_AGENT iniciando sessão em CORP-01: esperava 403, obteve %d", rr.Code)
-	}
-	if rr := req(http.MethodPost, "/api/v1/sessions", internalTok, map[string]string{"session_id": "sess-corp", "agent_id": "CORP-01"}, nil); rr.Code != http.StatusCreated {
-		t.Fatalf("INTERNAL_IT_SUPPORT iniciando sessão em CORP-01: esperava 201, obteve %d (%s)", rr.Code, rr.Body.String())
+	if rr := req(http.MethodPost, "/api/v1/sessions", supportTok, map[string]string{"session_id": "falsa", "agent_id": "XYZ-01"}, nil); rr.Code != http.StatusMethodNotAllowed {
+		t.Errorf("um usuário declarou uma sessão que o terminal não aprovou: obteve %d", rr.Code)
 	}
 	if rr := req(http.MethodGet, "/api/v1/sessions/sess-corp/transfers", supportTok, nil, nil); rr.Code != http.StatusForbidden {
 		t.Errorf("SUPPORT_AGENT acessando transfers de sessão corporativa: esperava 403, obteve %d", rr.Code)

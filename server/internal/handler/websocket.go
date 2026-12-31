@@ -33,38 +33,43 @@ func NewHandler(hub *signaling.Hub, cfg *config.Config) *Handler {
 	}
 }
 
-// HandleWebSocket processa o upgrade de requisições HTTP para conexão WebSocket de sinalização,
-// exigindo compulsoriamente a validação de token JWT no handshake.
-func (h *Handler) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
+// identify resolve quem está abrindo a conexão: terminal cadastrado, terminal em cadastro ou usuário.
+func (h *Handler) identify(r *http.Request) (signaling.Identity, error) {
 	tokenStr := r.URL.Query().Get("token")
 	if tokenStr == "" {
-		authHeader := r.Header.Get("Authorization")
-		if strings.HasPrefix(authHeader, "Bearer ") {
-			tokenStr = strings.TrimPrefix(authHeader, "Bearer ")
+		scheme, credential, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		if scheme == "Enroll" {
+			claims, err := auth.ValidateEnrollmentToken(h.cfg.JWTSecret, credential)
+			return signaling.Identity{Enrollment: claims}, err
+		}
+		if scheme == "Bearer" {
+			// JWT tem dois pontos; "<device_id>.<segredo>" tem um.
+			if strings.Count(credential, ".") == 1 {
+				device, err := h.hub.AuthenticateDevice(r.Context(), credential)
+				return signaling.Identity{Device: device}, err
+			}
+			tokenStr = credential
 		}
 	}
 	if tokenStr == "" {
-		proto := r.Header.Get("Sec-WebSocket-Protocol")
-		if proto != "" {
-			parts := strings.Split(proto, ",")
-			for _, p := range parts {
-				p = strings.TrimSpace(p)
-				if strings.HasPrefix(p, "bearer.") || strings.HasPrefix(p, "token.") {
-					tokenStr = strings.TrimPrefix(strings.TrimPrefix(p, "bearer."), "token.")
-					break
-				}
+		for _, p := range strings.Split(r.Header.Get("Sec-WebSocket-Protocol"), ",") {
+			p = strings.TrimSpace(p)
+			if strings.HasPrefix(p, "bearer.") || strings.HasPrefix(p, "token.") {
+				tokenStr = strings.TrimPrefix(strings.TrimPrefix(p, "bearer."), "token.")
+				break
 			}
 		}
 	}
-
-	if tokenStr == "" {
-		http.Error(w, `{"error":true,"message":"Token JWT obrigatório para conexão de sinalização"}`, http.StatusUnauthorized)
-		return
-	}
-
 	claims, err := auth.ValidateToken(h.cfg.JWTSecret, tokenStr)
+	return signaling.Identity{User: claims}, err
+}
+
+// HandleWebSocket processa o upgrade para a sinalização. Sem identidade válida não há upgrade.
+func (h *Handler) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
+	identity, err := h.identify(r)
 	if err != nil {
-		http.Error(w, `{"error":true,"message":"Token JWT inválido ou expirado"}`, http.StatusUnauthorized)
+		log.Printf("[Signaling] Conexão recusada de %s: %v", r.RemoteAddr, err)
+		http.Error(w, `{"error":true,"message":"Identidade inválida ou expirada"}`, http.StatusUnauthorized)
 		return
 	}
 
@@ -81,8 +86,7 @@ func (h *Handler) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := signaling.NewClient(h.hub, conn)
-	_ = claims
+	client := signaling.NewClient(h.hub, conn, identity)
 	go client.WritePump()
 	client.ReadPump()
 }

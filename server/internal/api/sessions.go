@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"velodesk-server/internal/audit"
@@ -42,7 +41,7 @@ func (h *SessionHandler) canAccessSession(r *http.Request, tenantID uuid.UUID, s
 	}
 }
 
-// HandleSessions gerencia listagem escopada e início de sessões de controle remoto.
+// HandleSessions lista as sessões do escopo do usuário. Quem as registra é a sinalização, na aprovação do terminal.
 func (h *SessionHandler) HandleSessions(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetEffectiveTenantID(r)
 	if tenantID == uuid.Nil {
@@ -86,85 +85,6 @@ func (h *SessionHandler) HandleSessions(w http.ResponseWriter, r *http.Request) 
 		}
 		JSONResponse(w, http.StatusOK, filtered)
 
-	case http.MethodPost:
-		if role == database.RoleCorporateAuditor {
-			ErrorResponse(w, http.StatusForbidden, "Auditor possui apenas permissão de leitura")
-			return
-		}
-		var req struct {
-			SessionID string `json:"session_id"`
-			AgentID   string `json:"agent_id"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			ErrorResponse(w, http.StatusBadRequest, "Payload inválido")
-			return
-		}
-		if req.SessionID == "" || req.AgentID == "" {
-			ErrorResponse(w, http.StatusBadRequest, "session_id e agent_id são obrigatórios")
-			return
-		}
-
-		dev, err := h.store.GetDeviceByAgentID(r.Context(), tenantID, req.AgentID)
-		if err != nil {
-			ErrorResponse(w, http.StatusNotFound, "Dispositivo não encontrado neste tenant")
-			return
-		}
-
-		if role == database.RoleSupportAgent {
-			if dev.TerminalProfile != database.TerminalProfileClientOnDemand || dev.ClientCompanyID == nil {
-				ErrorResponse(w, http.StatusForbidden, "SUPPORT_AGENT não pode iniciar sessão em terminal corporativo")
-				return
-			}
-			ok, err := h.store.HasActivePortfolioAssignment(r.Context(), tenantID, claims.UserID, *dev.ClientCompanyID)
-			if err != nil || !ok {
-				ErrorResponse(w, http.StatusForbidden, "Dispositivo fora da sua carteira")
-				return
-			}
-		} else if role == database.RoleInternalITSupport && dev.TerminalProfile != database.TerminalProfileCorporateManaged {
-			ErrorResponse(w, http.StatusForbidden, "INTERNAL_IT_SUPPORT só pode iniciar sessão em terminais CORPORATE_MANAGED")
-			return
-		}
-
-		var techUserID *uuid.UUID
-		var techName string
-		if claims != nil {
-			uid := claims.UserID
-			techUserID = &uid
-			techName = claims.Name
-		}
-
-		session := &database.SessionLog{
-			ID:              uuid.New(),
-			TenantID:        tenantID,
-			SessionID:       req.SessionID,
-			AgentID:         dev.AgentID,
-			TerminalProfile: dev.TerminalProfile,
-			ClientCompanyID: dev.ClientCompanyID,
-			TechUserID:      techUserID,
-			TechName:        techName,
-			Status:          "ACTIVE",
-			StartedAt:       time.Now().UTC(),
-		}
-
-		if err := h.store.CreateSession(r.Context(), session); err != nil {
-			ErrorResponse(w, http.StatusInternalServerError, "Falha ao registrar sessão")
-			return
-		}
-
-		techIDStr := ""
-		if techUserID != nil {
-			techIDStr = techUserID.String()
-		}
-		_, _ = h.auditMgr.RecordEvent(r.Context(), h.store, tenantID, audit.EventSessionStarted, map[string]interface{}{
-			"session_id":       session.SessionID,
-			"agent_id":         session.AgentID,
-			"terminal_profile": session.TerminalProfile,
-			"tech_id":          techIDStr,
-			"tech_name":        techName,
-		})
-
-		JSONResponse(w, http.StatusCreated, session)
-
 	default:
 		ErrorResponse(w, http.StatusMethodNotAllowed, "Método não permitido")
 	}
@@ -193,35 +113,6 @@ func (h *SessionHandler) HandleSessionOperations(w http.ResponseWriter, r *http.
 	}
 	if !h.canAccessSession(r, tenantID, sess) {
 		ErrorResponse(w, http.StatusForbidden, "Sessão fora do seu escopo ou carteira")
-		return
-	}
-
-	if len(parts) >= 2 && parts[1] == "close" {
-		if r.Method != http.MethodPost {
-			ErrorResponse(w, http.StatusMethodNotAllowed, "Método não permitido")
-			return
-		}
-		var req struct {
-			Status          string `json:"status"`
-			DurationSeconds int    `json:"duration_seconds"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.Status == "" {
-			req.Status = "CLOSED"
-		}
-
-		if err := h.store.CloseSession(r.Context(), tenantID, sessionID, req.Status, req.DurationSeconds); err != nil {
-			ErrorResponse(w, http.StatusInternalServerError, "Falha ao encerrar sessão")
-			return
-		}
-
-		_, _ = h.auditMgr.RecordEvent(r.Context(), h.store, tenantID, audit.EventSessionEnded, map[string]interface{}{
-			"session_id":       sessionID,
-			"status":           req.Status,
-			"duration_seconds": req.DurationSeconds,
-		})
-
-		JSONResponse(w, http.StatusOK, map[string]bool{"closed": true})
 		return
 	}
 

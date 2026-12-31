@@ -3,6 +3,7 @@
  */
 
 import {
+  AssistReportMessage,
   ConnectAckMessage,
   ConnectErrorMessage,
   DisconnectMessage,
@@ -20,6 +21,7 @@ export interface SignalingEvents {
   onWebRTCOffer?: (msg: WebRTCOfferMessage) => void;
   onIceCandidate?: (msg: ICECandidateMessage) => void;
   onDisconnect?: (msg: DisconnectMessage) => void;
+  onAssistReport?: (msg: AssistReportMessage) => void;
   onError?: (err: Event | Error) => void;
 }
 
@@ -85,15 +87,10 @@ export class SignalingClient {
   }
 
   /**
-   * Envia requisição de conexão para o host remoto via seu ID de 9 dígitos.
+   * Pede acesso ao computador, com o código de 6 dígitos que o cliente informou.
    */
-  public sendConnectRequest(targetId: string, passwordHash?: string, operatorInfo?: string) {
-    this.send({
-      type: 'connect_request',
-      target_id: targetId,
-      password_hash: passwordHash,
-      operator_info: operatorInfo || 'VeloDesk Operator',
-    });
+  public sendConnectRequest(targetId: string, code: string) {
+    this.send({ type: 'connect_request', target_id: targetId, code });
   }
 
   /**
@@ -116,6 +113,13 @@ export class SignalingClient {
       session_id: sessionId,
       candidate,
     });
+  }
+
+  /**
+   * Pede o diagnóstico do computador para levar ao Claude. O servidor só aceita do usuário master.
+   */
+  public sendAssistRequest(sessionId: string) {
+    this.send({ type: 'assist_request', session_id: sessionId });
   }
 
   /**
@@ -151,6 +155,9 @@ export class SignalingClient {
         break;
       case 'disconnect':
         this.events.onDisconnect?.(msg);
+        break;
+      case 'assist_report':
+        this.events.onAssistReport?.(msg);
         break;
       case 'pong':
         // Heartbeat mantido com sucesso
