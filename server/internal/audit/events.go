@@ -13,6 +13,7 @@ const (
 	EventAuthLogin            = "AUTH_LOGIN"
 	EventUserCreated          = "USER_CREATED"
 	EventUserBlocked          = "USER_BLOCKED"
+	EventUserUnblocked        = "USER_UNBLOCKED"
 	EventUserRoleChanged      = "USER_ROLE_CHANGED"
 	EventUserPasswordChanged  = "USER_PASSWORD_CHANGED"
 	EventUserPasswordReset    = "USER_PASSWORD_RESET"

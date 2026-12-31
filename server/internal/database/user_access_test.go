@@ -60,7 +60,7 @@ func TestPostgresAndMemoryChangeUserAccess(t *testing.T) {
 			return user
 		}
 		until := time.Now().Add(time.Hour).UTC().Truncate(time.Millisecond)
-		ana, bia := create(tenants[0], database.RoleCompanyAdmin, nil), create(tenants[0], database.RoleCompanyAdmin, nil)
+		ana := create(tenants[0], database.RoleCompanyAdmin, nil)
 		tec := create(tenants[0], database.RoleSupportAgent, &until)
 		stranger := create(tenants[1], database.RoleCompanyAdmin, nil)
 		if got := read(tec).ProvisionalUntil; got == nil || !got.Equal(until) {
@@ -125,23 +125,47 @@ func TestPostgresAndMemoryChangeUserAccess(t *testing.T) {
 		if err := store.ChangeUserAccess(ctx, database.AccessChange{TargetID: ana, PasswordHash: "h4"}); !errors.Is(err, database.ErrNotFound) {
 			t.Errorf("o caminho do master alcançou alguém de uma empresa: %v", err)
 		}
+	})
+}
 
-		// Dois gerentes se bloqueiam ao mesmo tempo: um dos pedidos precisa perder.
+func TestMutualBlockKeepsOneManager(t *testing.T) {
+	stores(t, func(t *testing.T, store database.Store) {
+		ctx := context.Background()
+		tenant := &database.Tenant{Name: "T", Slug: uuid.NewString()}
+		if err := store.CreateTenant(ctx, tenant); err != nil {
+			t.Fatal(err)
+		}
+		managers := make([]uuid.UUID, 2)
+		for i := range managers {
+			user := &database.User{TenantID: tenant.ID, Name: "G", Email: uuid.NewString() + "@alfa.test", Role: database.RoleCompanyAdmin}
+			if err := store.CreateUser(ctx, user); err != nil {
+				t.Fatal(err)
+			}
+			managers[i] = user.ID
+		}
 		for range 20 {
-			versions := map[uuid.UUID]int{ana: read(ana).TokenVersion, bia: read(bia).TokenVersion}
-			errs := make([]error, 2)
+			versions, errs := make([]int, 2), make([]error, 2)
+			for i, id := range managers {
+				user, err := store.GetUserByIDGlobal(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				versions[i] = user.TokenVersion
+			}
 			var wg sync.WaitGroup
-			for i, pair := range [][2]uuid.UUID{{ana, bia}, {bia, ana}} {
+			for i := range managers {
 				wg.Go(func() {
-					errs[i] = change(database.AccessChange{ActorID: pair[0], ActorVersion: versions[pair[0]], TargetID: pair[1], Status: database.UserStatusBlocked})
+					errs[i] = store.ChangeUserAccess(ctx, database.AccessChange{
+						TenantID: tenant.ID, ActorID: managers[i], ActorVersion: versions[i], TargetID: managers[1-i], Status: database.UserStatusBlocked,
+					})
 				})
 			}
 			wg.Wait()
 			if (errs[0] == nil) == (errs[1] == nil) {
-				t.Fatalf("bloqueio cruzado: %v", errs)
+				t.Fatalf("exatamente um dos dois bloqueios precisa perder: %v", errs)
 			}
-			for _, id := range []uuid.UUID{ana, bia} {
-				if err := change(database.AccessChange{TargetID: id, Status: database.UserStatusActive}); err != nil {
+			for _, id := range managers {
+				if err := store.ChangeUserAccess(ctx, database.AccessChange{TenantID: tenant.ID, TargetID: id, Status: database.UserStatusActive}); err != nil {
 					t.Fatal(err)
 				}
 			}

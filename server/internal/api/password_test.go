@@ -110,7 +110,7 @@ func TestProvisionalPasswordOnlyOpensItsOwnChange(t *testing.T) {
 	events, _ := store.ListAuditEvents(context.Background(), tenant.ID)
 	recorded := false
 	for _, e := range events {
-		recorded = recorded || (e.EventType == audit.EventUserPasswordChanged && e.Details["target_name"] == "Téo")
+		recorded = recorded || (e.EventType == audit.EventUserPasswordChanged && e.Details["user_name"] == "Téo")
 	}
 	if !recorded {
 		t.Error("a troca não ficou na auditoria")

@@ -17,9 +17,10 @@ func SetupRouter(
 	auditMgr *audit.Manager,
 	sigHub *signaling.Hub,
 ) {
+	teamHandler := &TeamHandler{store: store, auditMgr: auditMgr, sigHub: sigHub}
 	authHandler := NewAuthHandler(store, cfg, auditMgr, sigHub)
 	adminHandler := NewAdminHandler(store, cfg)
-	tenantHandler := NewTenantHandler(store, auditMgr)
+	tenantHandler := NewTenantHandler(store)
 	portfolioHandler := NewPortfolioHandler(store, auditMgr)
 	breakGlassHandler := NewBreakGlassHandler(store, auditMgr, sigHub)
 	deviceHandler := NewDeviceHandler(store, sigHub)
@@ -64,7 +65,7 @@ func SetupRouter(
 	mux.Handle("/api/v1/super-admin/tenants", authMiddleware(providerOnly(http.HandlerFunc(adminHandler.HandleAdminTenants))))
 
 	// 3. Governança do Tenant: Usuários, Break-Glass, Empresas-Clientes e Carteiras
-	mux.Handle("/api/v1/tenants/users", tenantMiddleware(authMiddleware(companyAdminOrBreakGlass(bgSupport(http.HandlerFunc(tenantHandler.HandleTenantUsers))))))
+	mux.Handle("/api/v1/tenants/users", tenantMiddleware(authMiddleware(companyAdminOrBreakGlass(bgSupport(http.HandlerFunc(teamHandler.HandleUsers))))))
 	mux.Handle("/api/v1/break-glass/grants", tenantMiddleware(authMiddleware(RequireRoles(database.RoleCompanyAdmin)(http.HandlerFunc(breakGlassHandler.HandleGrants)))))
 	mux.Handle("/api/v1/break-glass/grants/", tenantMiddleware(authMiddleware(RequireRoles(database.RoleCompanyAdmin)(http.HandlerFunc(breakGlassHandler.HandleGrantAction)))))
 
@@ -72,7 +73,7 @@ func SetupRouter(
 	mux.Handle("/api/v1/client-companies/", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(portfolioHandler.HandleClientCompanyByID))))))
 	mux.Handle("/api/v1/support-button", tenantMiddleware(authMiddleware(companyAdminOrBreakGlass(bgSupport(handleSupportButton(store, sigHub, auditMgr))))))
 	mux.Handle("/api/v1/portfolios", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(portfolioHandler.HandlePortfolios))))))
-	mux.Handle("/api/v1/portfolios/", tenantMiddleware(authMiddleware(companyAdminOrBreakGlass(bgSupport(http.HandlerFunc(portfolioHandler.HandlePortfolioByID))))))
+	mux.Handle("/api/v1/portfolios/", tenantMiddleware(authMiddleware(RequireRoles(database.RoleCompanyAdmin)(http.HandlerFunc(portfolioHandler.HandlePortfolioByID)))))
 
 	// 4. Dispositivos, Grupos e Tags (escopados por perfil e carteira)
 	mux.Handle("/api/v1/devices", tenantMiddleware(authMiddleware(operationalRoles(bgSupport(http.HandlerFunc(deviceHandler.HandleDevices))))))

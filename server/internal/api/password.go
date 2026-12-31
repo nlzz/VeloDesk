@@ -32,10 +32,10 @@ func newProvisionalPassword() (password, hash string, until time.Time, err error
 // accessDetails identifica na auditoria quem fez e quem sofreu uma mudança de acesso.
 func accessDetails(actor *auth.JWTClaims, target *database.User) map[string]any {
 	return map[string]any{
-		"actor_id":    actor.UserID.String(),
-		"actor_name":  actor.Name,
-		"target_id":   target.ID.String(),
-		"target_name": target.Name,
+		"actor_user_id": actor.UserID.String(),
+		"actor_name":    actor.Name,
+		"user_id":       target.ID.String(),
+		"user_name":     target.Name,
 	}
 }
 

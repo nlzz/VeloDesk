@@ -239,10 +239,16 @@ func (h *PortfolioHandler) HandlePortfolios(w http.ResponseWriter, r *http.Reque
 			ErrorResponse(w, http.StatusInternalServerError, "Erro ao listar carteiras")
 			return
 		}
-		JSONResponse(w, http.StatusOK, list)
+		active := make([]database.PortfolioAssignment, 0, len(list))
+		for _, pa := range list {
+			if pa.Status == database.PortfolioStatusActive {
+				active = append(active, pa)
+			}
+		}
+		JSONResponse(w, http.StatusOK, active)
 
 	case http.MethodPost:
-		if role != database.RoleCompanyAdmin && role != database.RolePlatformProvider {
+		if role != database.RoleCompanyAdmin { // nem o master: o vínculo sobreviveria à liberação dele
 			ErrorResponse(w, http.StatusForbidden, "Apenas a gerência pode atribuir carteiras")
 			return
 		}
