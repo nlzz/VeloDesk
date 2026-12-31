@@ -14,6 +14,8 @@ const (
 	EventUserCreated          = "USER_CREATED"
 	EventUserBlocked          = "USER_BLOCKED"
 	EventUserRoleChanged      = "USER_ROLE_CHANGED"
+	EventUserPasswordChanged  = "USER_PASSWORD_CHANGED"
+	EventUserPasswordReset    = "USER_PASSWORD_RESET"
 	EventClientCompanyCreated = "CLIENT_COMPANY_CREATED"
 	EventClientCompanyUpdated = "CLIENT_COMPANY_UPDATED"
 	EventPortfolioAssigned    = "PORTFOLIO_ASSIGNED"

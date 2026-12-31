@@ -17,7 +17,7 @@ func SetupRouter(
 	auditMgr *audit.Manager,
 	sigHub *signaling.Hub,
 ) {
-	authHandler := NewAuthHandler(store, cfg, auditMgr)
+	authHandler := NewAuthHandler(store, cfg, auditMgr, sigHub)
 	adminHandler := NewAdminHandler(store, cfg)
 	tenantHandler := NewTenantHandler(store, auditMgr)
 	portfolioHandler := NewPortfolioHandler(store, auditMgr)
@@ -54,6 +54,7 @@ func SetupRouter(
 	// 1. Autenticação e Branding Público
 	mux.HandleFunc("/api/v1/auth/login", authHandler.HandleTenantLogin)
 	mux.Handle("/api/v1/auth/me", authMiddleware(http.HandlerFunc(authHandler.HandleMe)))
+	mux.Handle(passwordPath, authMiddleware(http.HandlerFunc(authHandler.HandleChangePassword)))
 	mux.HandleFunc("/api/v1/tenants/", tenantHandler.HandleGetPublicTenant)
 
 	// 2. Administração Global Master (Exclusivo PLATFORM_PROVIDER — fecha escalação de COMPANY_ADMIN)

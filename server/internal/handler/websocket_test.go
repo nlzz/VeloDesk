@@ -193,8 +193,14 @@ func TestHandshakeRejectsInvalidIdentity(t *testing.T) {
 	if err := e.store.CreateDevice(context.Background(), noSecret); err != nil {
 		t.Fatal(err)
 	}
+	until := time.Now().Add(time.Hour)
+	provisional := &database.User{TenantID: e.tenant.ID, Name: "U", Email: "p@alfa.test", Role: database.RoleSupportAgent, ProvisionalUntil: &until}
+	if err := e.store.CreateUser(context.Background(), provisional); err != nil {
+		t.Fatal(err)
+	}
 	for name, authorization := range map[string]string{
 		"sem identidade":           "",
+		"senha provisória":         e.userJWT(e.tenant.ID, provisional.ID, database.RoleSupportAgent),
 		"segredo errado":           "Bearer " + deviceID + ".errado",
 		"segredo vazio":            "Bearer " + deviceID + ".",
 		"terminal inexistente":     "Bearer " + uuid.NewString() + ".x",

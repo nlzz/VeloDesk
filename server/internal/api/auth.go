@@ -11,20 +11,23 @@ import (
 	"velodesk-server/internal/auth"
 	"velodesk-server/internal/config"
 	"velodesk-server/internal/database"
+	"velodesk-server/internal/signaling"
 )
 
 type AuthHandler struct {
 	store    database.Store
 	cfg      *config.Config
 	auditMgr *audit.Manager
+	sigHub   *signaling.Hub
 	limiter  loginLimiter
 }
 
-func NewAuthHandler(store database.Store, cfg *config.Config, auditMgr *audit.Manager) *AuthHandler {
+func NewAuthHandler(store database.Store, cfg *config.Config, auditMgr *audit.Manager, sigHub *signaling.Hub) *AuthHandler {
 	return &AuthHandler{
 		store:    store,
 		cfg:      cfg,
 		auditMgr: auditMgr,
+		sigHub:   sigHub,
 	}
 }
 
@@ -100,6 +103,11 @@ func (h *AuthHandler) HandleTenantLogin(w http.ResponseWriter, r *http.Request) 
 
 	h.limiter.giveBack(ip)
 
+	if user.ProvisionalUntil != nil && time.Now().After(*user.ProvisionalUntil) {
+		ErrorResponse(w, http.StatusForbidden, "Senha provisória vencida. Peça outra a um gerente ou ao suporte da plataforma.")
+		return
+	}
+
 	normRole, ok := database.NormalizeRole(user.Role)
 	if !ok {
 		ErrorResponse(w, http.StatusForbidden, "Papel de usuário inválido")
@@ -131,6 +139,8 @@ func (h *AuthHandler) HandleTenantLogin(w http.ResponseWriter, r *http.Request) 
 			"email":     user.Email,
 			"role":      normRole,
 			"status":    user.Status,
+
+			"must_change_password": user.ProvisionalUntil != nil,
 		},
 	}
 	if tenant != nil {
@@ -176,6 +186,8 @@ func (h *AuthHandler) HandleMe(w http.ResponseWriter, r *http.Request) {
 			"email":     user.Email,
 			"role":      user.Role,
 			"status":    user.Status,
+
+			"must_change_password": user.ProvisionalUntil != nil,
 		},
 	}
 

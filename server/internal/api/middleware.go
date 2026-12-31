@@ -180,6 +180,15 @@ func AuthMiddleware(authenticate func(context.Context, string) (*auth.JWTClaims,
 				return
 			}
 
+			if claims.MustChangePassword && r.URL.Path != "/api/v1/auth/me" && r.URL.Path != passwordPath {
+				JSONResponse(w, http.StatusForbidden, map[string]any{
+					"error":   true,
+					"code":    "password_change_required",
+					"message": "Troque a senha provisória para continuar.",
+				})
+				return
+			}
+
 			if tenantVal := r.Context().Value(ContextKeyTenant); tenantVal != nil {
 				tenant := tenantVal.(*database.Tenant)
 				if !isPlatformProviderRole(claims.Role) && claims.TenantID != tenant.ID {
