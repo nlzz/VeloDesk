@@ -1,6 +1,6 @@
 # Deploy do VeloDesk na VPS (EasyPanel)
 
-> Roteiro ainda não executado. A VPS foi conferida em 2026-12-30 só com leitura: EasyPanel 2.33.1, Traefik em modo `host`, Compose aceito pelo Docker dela. Não escreva aqui IP, senha ou token: o repositório é público.
+> No ar desde 2026-12-30 com EasyPanel 2.33.1 (passos 1 a 7). Backup instalado e restauração testada em banco temporário no mesmo dia. Não escreva aqui IP, senha ou token: o repositório é público.
 
 | Porta | Quem usa | Como abre |
 | :--- | :--- | :--- |
@@ -48,7 +48,7 @@ Para desfazer: `ufw delete allow 3478/udp` e o mesmo para as outras duas.
 1. Projeto `velodesk`, serviço do tipo **Compose**, origem **Git**.
 2. Build Path `/infra`; arquivo `docker-compose.yml`.
 3. Ambiente: preencha as variáveis de `.env.example` e ligue **Create .env file**. Faltando uma, o Compose recusa subir.
-4. Domínio: serviço `velodesk-signaling`, porta `8080`, HTTP, com certificado HTTPS.
+4. Domínio: o EasyPanel cria um apontando para a porta `80`. Edite para o seu host, serviço `velodesk-signaling`, porta `8080`, HTTP, com HTTPS ligado.
 5. Deploy.
 
 O EasyPanel só altera a rede dos serviços que têm domínio, por isso o Coturn pode ficar na rede do host.
@@ -92,15 +92,18 @@ set -e
 umask 077
 mkdir -p /opt/velodesk/backup
 cd /opt/velodesk/backup
-docker exec "$(docker ps -qf name=velodesk-postgres)" pg_dump -U velodesk -Fc velodesk > novo.tmp
+db=$(docker ps -q -f label=com.docker.compose.project=velodesk_app -f label=com.docker.compose.service=velodesk-postgres)
+docker exec "$db" pg_dump -U velodesk -Fc velodesk > novo.tmp
 mv novo.tmp "$(date +%F).dump"
 find . -name '*.dump' -mtime +14 -delete
 ```
 
-Copie os arquivos para fora da VPS. Para restaurar em um banco novo, suba o serviço primeiro, porque ele cria o papel `velodesk_app`:
+`velodesk_app` ali é `<projeto>_<serviço>` do EasyPanel. Copie os arquivos para fora da VPS.
+
+Para restaurar em um banco novo, suba o serviço primeiro, porque ele cria o papel de mesmo nome, `velodesk_app`, no Postgres. Com `$db` definido como acima:
 
 ```bash
-docker exec -i "$(docker ps -qf name=velodesk-postgres)" pg_restore -U velodesk -d velodesk --clean --if-exists < ARQUIVO.dump
+docker exec -i "$db" pg_restore -U velodesk -d velodesk --clean --if-exists --exit-on-error < ARQUIVO.dump
 ```
 
 ## 8. Atualizar e voltar atrás
