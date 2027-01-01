@@ -1,6 +1,8 @@
 # Conexão permanente e atualização automática do agente
 
 > 2026-12-31. **Aprovado pelo dono do produto em 2027-01-01.** As decisões 1 e 2 são do dono do produto. As demais são propostas deste desenho e valem depois da aprovação dele. Ajustado depois da reunião sobre [presença e funções remotas](2026-12-31-presenca-e-funcoes-remotas-design.md), da qual esta é a entrega 2. "**Provado**" marca o que foi testado neste Windows 11 antes de escrever.
+>
+> **Mudou em 2027-01-01:** o dono do produto quer que o acesso já venha com administrador ([decisão 18](2026-12-31-presenca-e-funcoes-remotas-design.md)). A prova passou no mesmo dia: a instalação é em `%ProgramFiles%\VeloDesk`, com um serviço do Windows, e isso substitui as decisões 3, 4, 5 e 9 e o modo de trocar de versão da 18. As demais continuam valendo.
 
 ## Por quê
 

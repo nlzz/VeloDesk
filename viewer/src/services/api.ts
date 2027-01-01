@@ -86,6 +86,10 @@ export interface RemoteDevice {
   company_name?: string;
   /** Técnico em atendimento agora; só quando o estado é BUSY. */
   attended_by?: string;
+  /** Versão do programa no computador; vazia até ele se conectar de novo ao servidor atual. */
+  agent_version?: string;
+  /** Por que saiu, dito pelo próprio programa; vazio se sumiu sem avisar. */
+  goodbye?: string;
   tags?: DeviceTag[];
 }
 

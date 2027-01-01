@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -121,9 +122,29 @@ func (h *Hub) Changed(tenantID uuid.UUID) {
 	})
 }
 
+// isCurrent diz se esta é a conexão em uso do terminal, e não uma que outra já substituiu.
+func (h *Hub) isCurrent(c *Client) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return c.Role == RoleAgent && h.agents[c.Device.ID] == c
+}
+
+// handleGoodbye anota por que o terminal vai sumir e fecha a conexão, para o painel saber na hora.
+func (h *Hub) handleGoodbye(c *Client, raw []byte) {
+	var msg GoodbyeMessage
+	if json.Unmarshal(raw, &msg) != nil || c.Role != RoleAgent {
+		return
+	}
+	if slices.Contains(goodbyeReasons, msg.Reason) {
+		c.Device.Goodbye = msg.Reason
+	}
+	c.Close()
+}
+
 // UnregisterClient limpa referências do cliente ao desconectar
 func (h *Hub) UnregisterClient(c *Client) {
-	if c.Role == RoleAgent {
+	// Uma conexão já substituída não grava mais nada: a versão e a despedida são da atual.
+	if h.isCurrent(c) {
 		h.touch(c)
 	}
 
@@ -203,8 +224,12 @@ func (h *Hub) HandleMessage(c *Client, raw []byte) {
 	case TypeWatch:
 		h.handleWatch(c, raw)
 
+	case TypeGoodbye:
+		h.handleGoodbye(c, raw)
+
 	case TypePing:
 		c.SendJSON(HeartbeatMessage{Type: TypePong})
+		h.offerUpdate(c)
 
 	default:
 		log.Printf("[Signaling] Tipo de mensagem desconhecido: %s", env.Type)
@@ -250,11 +275,11 @@ func (h *Hub) handleRegister(c *Client, raw []byte) {
 	if msg.Hostname != "" {
 		c.Device.Hostname = msg.Hostname
 	}
+	c.Device.AgentVersion, c.Device.Goodbye = cleanVersion(msg.Version), ""
 
 	h.mu.Lock()
 	c.ID = c.Device.AgentID
 	c.Role = RoleAgent
-	c.Version = msg.Version
 	h.agents[c.Device.ID] = c
 	h.mu.Unlock()
 	h.touch(c)
@@ -276,8 +301,9 @@ func (h *Hub) handleRegister(c *Client, raw []byte) {
 		TURNCredentials: turnCreds,
 		SupportEnabled:  h.supportEnabled(c.Device),
 	})
+	h.offerUpdate(c)
 
-	log.Printf("[Signaling] Agente registrado: ID=%s, Host=%s, Versão=%s", c.ID, c.Device.Hostname, msg.Version)
+	log.Printf("[Signaling] Agente registrado: ID=%s, Host=%s, Versão=%s", c.ID, c.Device.Hostname, c.Device.AgentVersion)
 }
 
 // handleConnectRequest leva ao terminal o pedido de um técnico. Quem responde ao técnico é handleConsent.

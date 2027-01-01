@@ -26,9 +26,14 @@ const (
 	TypeSupportPolicy      = "support_policy"
 	TypeWatch              = "watch"
 	TypeChanged            = "changed"
+	TypeGoodbye            = "goodbye"
+	TypeUpdateAvailable    = "update_available"
 	TypePing               = "ping"
 	TypePong               = "pong"
 )
+
+// goodbyeReasons são os motivos de saída que o painel sabe mostrar
+var goodbyeReasons = []string{"shutdown", "suspend", "logoff", "closed"}
 
 // Envelope base para parsing polimórfico de mensagens
 type MessageEnvelope struct {
@@ -153,6 +158,20 @@ type SupportPolicyMessage struct {
 type WatchMessage struct {
 	Type     string `json:"type"`
 	TenantID string `json:"tenant_id,omitempty"` // só vale para o master, que não tem empresa no login
+}
+
+// GoodbyeMessage é a última mensagem de um terminal: por que ele vai sumir
+type GoodbyeMessage struct {
+	Type   string `json:"type"`
+	Reason string `json:"reason"`
+}
+
+// UpdateAvailableMessage oferece ao terminal a versão publicada; o agente confere a assinatura antes de aceitar
+type UpdateAvailableMessage struct {
+	Type      string `json:"type"`
+	Version   string `json:"version"`
+	SHA256    string `json:"sha256"`
+	Signature string `json:"signature"`
 }
 
 // HeartbeatMessage para manter conexão viva através de proxies e firewalls

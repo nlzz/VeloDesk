@@ -19,6 +19,7 @@ import { canEnrollDevices, normalizeRole } from '../../utils/roles';
 const LOOKS = {
   on: { dot: 'bg-emerald-500 border-emerald-500', text: 'text-emerald-400' },
   busy: { dot: 'bg-amber-400 border-slate-900 ring-2 ring-amber-400', text: 'text-amber-300' },
+  off: { dot: 'border-slate-500', text: 'text-slate-400' },
   lost: { dot: 'border-dashed border-slate-500', text: 'text-slate-400' },
 };
 
@@ -308,7 +309,10 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                           <span aria-hidden className={`shrink-0 w-3 h-3 rounded-full border-2 ${LOOKS[state.look].dot}`} />
                           <div className="min-w-0">
                             <div className="text-sm font-semibold text-slate-100 break-words">{device.hostname}</div>
-                            <div className="text-xs font-mono text-slate-400">{device.agent_id}</div>
+                            <div className="text-xs text-slate-400">
+                              <span className="font-mono">{device.agent_id}</span>
+                              {device.agent_version && <span> · VeloDesk {device.agent_version}</span>}
+                            </div>
                           </div>
                         </div>
                         <span className={`flex-1 text-sm ${LOOKS[state.look].text}`}>{state.text}</span>

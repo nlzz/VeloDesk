@@ -30,6 +30,8 @@ pub enum CliCommand {
     SetPassword(String),
     /// Exibição da mensagem de ajuda
     PrintHelp,
+    /// Só o número da versão, lido pela ferramenta que assina
+    PrintVersion,
 }
 
 /// Parâmetros e opções operacionais extraídos da linha de comando
@@ -181,6 +183,10 @@ where
                 options.command = CliCommand::PrintHelp;
                 i += 1;
             }
+            "--version" => {
+                options.command = CliCommand::PrintVersion;
+                i += 1;
+            }
             other if other.starts_with("--server=") => {
                 options.server_url = Some(other.trim_start_matches("--server=").to_string());
                 i += 1;
@@ -200,7 +206,10 @@ where
 
 /// Exibe o manual de utilização e comandos disponíveis na CLI do VeloDesk Agent
 pub fn print_help() {
-    println!("VeloDesk Host Agent v1.0.0 — Controle e Suporte Remoto de Alta Performance");
+    println!(
+        "VeloDesk Host Agent v{} — Controle e Suporte Remoto de Alta Performance",
+        env!("CARGO_PKG_VERSION")
+    );
     println!("Uso: velodesk-agent [comando] [opções]");
     println!();
     println!("Gestão do Windows Service (Requer Administrador):");
@@ -222,6 +231,7 @@ pub fn print_help() {
         "  --desktop <NOME>        Desktop Win32 alvo (ex: winsta0\\default, winsta0\\winlogon)"
     );
     println!("  --interactive           Indica execução vinculada a sessão interativa do usuário");
+    println!("  --version               Escreve só o número da versão");
     println!("  --help, -h              Exibe esta mensagem de ajuda");
 }
 
@@ -296,7 +306,26 @@ mod tests {
     }
 
     #[test]
+    fn the_file_properties_show_the_same_version() {
+        let version = env!("CARGO_PKG_VERSION");
+        let source = include_str!("../assets/velodesk.rc");
+        let numbers = format!("{},0", version.replace('.', ","));
+        assert!(source.contains(&format!("FILEVERSION {numbers}")));
+        assert!(source.contains(&format!("PRODUCTVERSION {numbers}")));
+        assert_eq!(source.matches(&format!("\"{version}\"")).count(), 2);
+        let wide: Vec<u8> = version.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let compiled = include_bytes!("../assets/velodesk.res.o");
+        assert!(
+            compiled.windows(wide.len()).any(|part| part == wide),
+            "recompile velodesk.rc com o windres"
+        );
+    }
+
+    #[test]
     fn test_parse_help_command() {
+        let opts = parse_cli_args(["velodesk-agent", "--version"]).unwrap();
+        assert_eq!(opts.command, CliCommand::PrintVersion);
+
         let args = vec!["velodesk-agent", "--help"];
         let opts = parse_cli_args(args).unwrap();
         assert_eq!(opts.command, CliCommand::PrintHelp);

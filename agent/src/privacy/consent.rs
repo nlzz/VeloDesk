@@ -1,13 +1,15 @@
 //! Permissão local: nenhuma sessão abre sem um código que o cliente gerou neste computador.
 
 use rand_core::{OsRng, RngCore};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 /// Tempo que o cliente tem para informar o código ao técnico
 pub const CODE_TTL: Duration = Duration::from_secs(300);
 const MAX_WRONG_CODES: u8 = 5;
+/// O Windows encerra à força quem demora a responder ao desligamento
+const GOODBYE_WAIT: Duration = Duration::from_secs(2);
 
 /// Situação do acesso remoto neste computador
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +49,7 @@ struct State {
     support_enabled: bool,
     connection: String,
     agent_id: String,
+    goodbye: Option<&'static str>,
 }
 
 /// Decide quem entra. Compartilhado entre a janela do cliente e a sinalização.
@@ -56,6 +59,11 @@ pub struct ConsentGate {
     pub ended_by_client: Notify,
     /// Avisa a sinalização de que há um pedido de ajuda a enviar
     pub support_asked: Notify,
+    /// Avisa a sinalização de que há uma despedida a enviar
+    pub leaving: Notify,
+    /// O computador acordou: vale tentar conectar agora
+    pub back: Notify,
+    said_goodbye: Condvar,
 }
 
 impl ConsentGate {
@@ -68,9 +76,13 @@ impl ConsentGate {
                 support_enabled: false,
                 connection: String::new(),
                 agent_id: String::new(),
+                goodbye: None,
             }),
             ended_by_client: Notify::new(),
             support_asked: Notify::new(),
+            leaving: Notify::new(),
+            back: Notify::new(),
+            said_goodbye: Condvar::new(),
         }
     }
 
@@ -214,6 +226,37 @@ impl ConsentGate {
     }
 }
 
+/// Despedida: o servidor fica sabendo por que este computador vai sumir
+impl ConsentGate {
+    /// O programa vai cair por `reason`. Só volta depois do aviso enviado, ou de 2 segundos.
+    pub fn leave(&self, reason: &'static str) {
+        let mut state = self.lock();
+        if state.agent_id.is_empty() {
+            return; // sem conexão, não há a quem avisar
+        }
+        state.goodbye = Some(reason);
+        self.leaving.notify_one();
+        let (mut state, _) = self
+            .said_goodbye
+            .wait_timeout_while(state, GOODBYE_WAIT, |state| state.goodbye.is_some())
+            .unwrap_or_else(PoisonError::into_inner);
+        state.goodbye = None;
+    }
+
+    /// Motivo a enviar, se ainda houver alguém esperando o envio
+    pub fn goodbye(&self) -> Option<&'static str> {
+        self.lock().goodbye
+    }
+
+    /// A despedida foi enviada e a conexão acabou
+    pub fn gone(&self) {
+        let mut state = self.lock();
+        state.goodbye = None;
+        state.agent_id.clear();
+        self.said_goodbye.notify_all();
+    }
+}
+
 impl Default for ConsentGate {
     fn default() -> Self {
         Self::new()
@@ -351,6 +394,37 @@ mod tests {
         assert_eq!(gate.access(now), Access::Closed);
         let ended = tokio::time::timeout(short, gate.ended_by_client.notified()).await;
         assert!(ended.is_ok(), "a sinalização precisa ser avisada");
+    }
+
+    #[test]
+    fn goodbye_waits_for_the_signaling_but_not_forever() {
+        let gate = ConsentGate::new();
+        let start = Instant::now();
+        gate.leave("closed");
+        assert!(start.elapsed() < Duration::from_millis(100), "sem conexão");
+        assert_eq!(gate.goodbye(), None);
+
+        gate.set_online("111-222-333".into());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while gate.goodbye() != Some("suspend") {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                gate.gone();
+            });
+            gate.leave("suspend");
+        });
+        assert!(start.elapsed() < GOODBYE_WAIT, "esperou mais que o envio");
+        // O Windows às vezes repete o aviso; a segunda vez não pode prender a janela.
+        let again = Instant::now();
+        gate.leave("suspend");
+        assert!(again.elapsed() < Duration::from_millis(100));
+
+        gate.set_online("111-222-333".into());
+        let stuck = Instant::now();
+        gate.leave("shutdown");
+        assert!((GOODBYE_WAIT..GOODBYE_WAIT * 2).contains(&stuck.elapsed()));
+        assert_eq!(gate.goodbye(), None, "atrasada, a despedida seria mentira");
     }
 
     #[test]

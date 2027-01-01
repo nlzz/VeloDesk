@@ -29,6 +29,18 @@ it('só diz o que o servidor sabe: sem contato não é desligado', () => {
   expect(deviceState(device('A', '', { status: 'OFFLINE', seconds_since_seen: 180 }))).toEqual({ look: 'lost', text: 'Sem contato · há 3 min' });
 });
 
+it('diz por que o computador saiu, quando ele avisou', () => {
+  const left = (goodbye?: string) => deviceState(device('A', '', { status: 'OFFLINE', seconds_since_seen: 180, goodbye }));
+  expect(left('shutdown')).toEqual({ look: 'off', text: 'Desligado ou reiniciando · há 3 min' });
+  expect(left('suspend')).toEqual({ look: 'off', text: 'Suspenso · há 3 min' });
+  expect(left('logoff')).toEqual({ look: 'off', text: 'Saiu do Windows · há 3 min' });
+  expect(left('closed')).toEqual({ look: 'off', text: 'Programa fechado · há 3 min' });
+  for (const unknown of [undefined, '', 'constructor']) {
+    expect(left(unknown)).toEqual({ look: 'lost', text: 'Sem contato · há 3 min' });
+  }
+  expect(deviceState(device('A', '', { goodbye: 'suspend' })).text).toBe('Ligado');
+});
+
 const office = [
   device('CAIXA-10', 'Padaria Sol'),
   device('recepcao', 'Clínica Vida', { status: 'BUSY' }),

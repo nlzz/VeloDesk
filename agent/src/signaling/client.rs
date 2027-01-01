@@ -7,7 +7,8 @@ use crate::input::{DefaultInputInjector, InputInjector};
 use crate::privacy::consent::{ConsentGate, Support};
 use crate::protocol::signaling::*;
 use crate::webrtc_session::WebRtcSession;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
+use rand_core::{OsRng, RngCore};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -32,6 +33,12 @@ pub enum SignalingError {
     /// Registro rejeitado pelo servidor
     #[error("Registro rejeitado pelo servidor: {0}")]
     RegistrationRejected(String),
+    /// O servidor parou de responder sem fechar a conexão
+    #[error("Servidor sem responder há {} segundos", SILENCE.as_secs())]
+    Silent,
+    /// Este programa vai cair e já avisou o servidor
+    #[error("Despedida enviada: {0}")]
+    SaidGoodbye(&'static str),
 }
 
 impl From<tokio_tungstenite::tungstenite::Error> for SignalingError {
@@ -43,6 +50,19 @@ impl From<tokio_tungstenite::tungstenite::Error> for SignalingError {
 const OFFLINE: &str = "Sem conexão com o servidor. Tentando de novo...";
 const UNKNOWN_TERMINAL: &str =
     "Este link de cadastro venceu ou não é válido. Peça um novo ao seu técnico.";
+
+const REMOVED_TERMINAL: &str =
+    "Este computador não está mais cadastrado. Peça um novo link ao seu técnico.";
+/// O servidor fala a cada 15 segundos; passar disso em silêncio é conexão morta
+const SILENCE: Duration = Duration::from_secs(45);
+/// Depois da despedida, tempo para o Windows dormir. Se não dormir, o computador volta a aparecer.
+const AFTER_GOODBYE: Duration = Duration::from_secs(30);
+const AFTER_REMOVAL: Duration = Duration::from_secs(3600);
+
+/// Sorteia entre metade e o valor cheio: numa queda do servidor, ninguém volta no mesmo segundo
+fn spread(delay: Duration) -> Duration {
+    delay.mul_f64(0.5 + f64::from(OsRng.next_u32()) / f64::from(u32::MAX) / 2.0)
+}
 
 /// Cliente de sinalização que gerencia a presença do agente e sessões ativas
 pub struct SignalingClient {
@@ -88,6 +108,7 @@ impl SignalingClient {
                 self.config.server_url
             );
 
+            let mut wait = spread(retry_delay);
             match self.connect().await {
                 Ok(ws_stream) => {
                     log::info!("[Signaling] WebSocket conectado com sucesso!");
@@ -97,6 +118,10 @@ impl SignalingClient {
                     // Um cadastro recusado continua recusado: mantém a espera crescente.
                     if !matches!(result, Err(SignalingError::RegistrationRejected(_))) {
                         retry_delay = Duration::from_secs(2);
+                        wait = spread(retry_delay);
+                    }
+                    if matches!(result, Err(SignalingError::SaidGoodbye(_))) {
+                        wait = AFTER_GOODBYE;
                     }
                     self.gate.set_connection(match &result {
                         Err(SignalingError::RegistrationRejected(reason)) => reason,
@@ -108,19 +133,25 @@ impl SignalingClient {
                 }
                 Err(SignalingError::ConnectionFailed(e)) if matches!(&*e, WsError::Http(resp) if resp.status() == StatusCode::UNAUTHORIZED) =>
                 {
-                    self.gate.set_connection(UNKNOWN_TERMINAL);
-                    log::error!("[Signaling] {UNKNOWN_TERMINAL}");
+                    let text = match self.auth {
+                        Authentication::Enroll(_) => UNKNOWN_TERMINAL,
+                        Authentication::Credential(_) => {
+                            wait = AFTER_REMOVAL;
+                            REMOVED_TERMINAL
+                        }
+                    };
+                    self.gate.set_connection(text);
+                    log::error!("[Signaling] {text}");
                 }
                 Err(e) => {
                     self.gate.set_connection(OFFLINE);
                     log::warn!(
-                        "[Signaling] Falha ao conectar no servidor (tentando novamente em {:?}): {e}",
-                        retry_delay
+                        "[Signaling] Falha ao conectar no servidor (tentando novamente em {wait:?}): {e}"
                     );
                 }
             }
 
-            tokio::time::sleep(retry_delay).await;
+            let _ = tokio::time::timeout(wait, self.gate.back.notified()).await;
             retry_delay = (retry_delay * 2).min(Duration::from_secs(30));
         }
     }
@@ -131,7 +162,11 @@ impl SignalingClient {
         let mut value = HeaderValue::from_str(&self.auth.header()).map_err(WsError::from)?;
         value.set_sensitive(true);
         request.headers_mut().insert(AUTHORIZATION, value);
-        Ok(connect_async(request).await?.0)
+        // Sem limite, um servidor que aceita e não responde prenderia o agente para sempre.
+        match tokio::time::timeout(SILENCE, connect_async(request)).await {
+            Ok(connected) => Ok(connected?.0),
+            Err(_) => Err(SignalingError::Silent),
+        }
     }
 
     /// Troca o token de cadastro pela credencial definitiva e a persiste
@@ -167,6 +202,7 @@ impl SignalingClient {
         let mut heartbeat_timer =
             tokio::time::interval(Duration::from_secs(self.config.heartbeat_interval_secs));
         let (outbox_tx, mut outbox_rx) = tokio::sync::mpsc::channel::<String>(32);
+        let mut heard = tokio::time::Instant::now();
 
         loop {
             tokio::select! {
@@ -192,6 +228,24 @@ impl SignalingClient {
                     }
                 }
 
+                // O Windows vai desligar ou dormir, ou o cliente fechou o programa
+                _ = self.gate.leaving.notified() => {
+                    if let Some(reason) = self.gate.goodbye() {
+                        let goodbye = GoodbyeMessage {
+                            r#type: "goodbye".to_string(),
+                            reason: reason.to_string(),
+                        };
+                        // Um retorno anterior, ainda guardado, desfaria a despedida na hora.
+                        let _ = self.gate.back.notified().now_or_never();
+                        write.send(Message::Text(serde_json::to_string(&goodbye)?.into())).await?;
+                        let _ = write.close().await;
+                        self.gate.gone();
+                        return Err(SignalingError::SaidGoodbye(reason));
+                    }
+                }
+
+                _ = tokio::time::sleep_until(heard + SILENCE) => return Err(SignalingError::Silent),
+
                 // O cliente pediu ajuda
                 _ = self.gate.support_asked.notified() => {
                     if let Support::Sending(description) = self.gate.support() {
@@ -205,6 +259,7 @@ impl SignalingClient {
 
                 // Recepção de mensagens do servidor
                 Some(msg_res) = read.next() => {
+                    heard = tokio::time::Instant::now();
                     match msg_res {
                         Ok(Message::Text(text)) => {
                             let text_str = text.as_str();
@@ -581,6 +636,120 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         running.abort();
+    }
+
+    /// Um agente já cadastrado, ligado a um servidor de teste
+    async fn running_agent() -> (TcpListener, Arc<ConsentGate>, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = AgentConfig {
+            server_url: format!("ws://{}/ws", listener.local_addr().unwrap()),
+            ..Default::default()
+        };
+        let gate: Arc<ConsentGate> = Arc::default();
+        let auth = Authentication::Credential("id.segredo".into());
+        let mut client = SignalingClient::new(config, auth, PathBuf::new(), Arc::clone(&gate));
+        let running = tokio::spawn(async move { client.run().await });
+        (listener, gate, running)
+    }
+
+    #[tokio::test]
+    async fn says_goodbye_and_waits_to_come_back() {
+        let (listener, gate, running) = running_agent().await;
+        gate.back.notify_one(); // um retorno antigo não pode desfazer a despedida
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let ack = r#"{"type":"register_ack","status":"ok","agent_id":"111-222-333"}"#;
+        ws.send(Message::Text(ack.into())).await.unwrap();
+        while gate.agent_id().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let window = Arc::clone(&gate);
+        let leaving = tokio::task::spawn_blocking(move || window.leave("suspend"));
+        let mut last = String::new();
+        while let Some(Ok(Message::Text(text))) = ws.next().await {
+            last = text.to_string();
+        }
+        assert_eq!(last, r#"{"type":"goodbye","reason":"suspend"}"#);
+        leaving.await.unwrap();
+
+        // Voltar antes de o Windows dormir apagaria o motivo.
+        let wait = Duration::from_secs(3);
+        let early = tokio::time::timeout(wait, listener.accept()).await;
+        assert!(early.is_err(), "reconectou antes de dormir");
+        gate.back.notify_one();
+        let woke = tokio::time::timeout(wait, listener.accept()).await;
+        assert!(woke.is_ok(), "não voltou ao acordar");
+        running.abort();
+    }
+
+    #[tokio::test]
+    async fn only_a_refused_credential_means_removed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (listener, gate, running) = running_agent().await;
+        let wait = Duration::from_secs(3);
+        for (status, text) in [("503 x", OFFLINE), ("401 x", REMOVED_TERMINAL)] {
+            let attempt = tokio::time::timeout(wait, listener.accept()).await;
+            let (mut stream, _) = attempt.expect("desistiu de tentar").unwrap();
+            let _ = stream.read(&mut [0; 2048]).await.unwrap();
+            let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
+            stream.write_all(answer.as_bytes()).await.unwrap();
+            while gate.connection() != text {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        let again = tokio::time::timeout(wait, listener.accept()).await;
+        assert!(again.is_err(), "insiste num cadastro removido");
+        running.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_server_is_dropped() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let ours = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+        let mut server = WebSocketStream::from_raw_socket(far, Role::Server, None).await;
+        let mut client = SignalingClient::new(
+            AgentConfig::default(),
+            Authentication::Credential("id.segredo".into()),
+            PathBuf::new(),
+            Arc::default(),
+        );
+        let start = tokio::time::Instant::now();
+        let talking = async {
+            tokio::time::sleep(Duration::from_secs(40)).await;
+            let pong = Message::Text(r#"{"type":"pong"}"#.into());
+            server.send(pong).await.unwrap();
+            std::future::pending::<()>().await;
+        };
+        let result = tokio::select! {
+            result = client.handle_connection(ours) => result,
+            _ = talking => unreachable!(),
+        };
+        assert!(matches!(result, Err(SignalingError::Silent)));
+        assert_eq!(start.elapsed().as_secs(), 85, "45 segundos desde o pong");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_never_answers_does_not_hold_the_agent() {
+        let (listener, _gate, running) = running_agent().await;
+        let wait = Duration::from_secs(600);
+        let _first = tokio::time::timeout(wait, listener.accept()).await.unwrap();
+        let again = tokio::time::timeout(wait, listener.accept()).await;
+        assert!(again.is_ok(), "ficou preso na primeira tentativa");
+        running.abort();
+    }
+
+    #[test]
+    fn computers_do_not_come_back_all_at_once() {
+        let delay = Duration::from_secs(30);
+        let waits: Vec<_> = (0..100).map(|_| spread(delay)).collect();
+        assert!(waits.iter().all(|w| (delay / 2..=delay).contains(w)));
+        let (first, last) = (waits.iter().min().unwrap(), waits.iter().max().unwrap());
+        assert!(
+            *last - *first > Duration::from_secs(5),
+            "{first:?} {last:?}"
+        );
     }
 
     #[tokio::test]

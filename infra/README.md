@@ -82,6 +82,27 @@ scp target\release\velodesk-agent.exe root@SEU_DOMINIO:/opt/velodesk/agent/velod
 
 O link de cadastro do painel entrega esse arquivo. Sem assinatura de código, o Windows avisa que o programa é desconhecido.
 
+### Oferecer a versão aos computadores já cadastrados
+
+O servidor oferece a versão que estiver descrita em `velodesk-agent.json`, ao lado do executável, a todo computador que tenha outra. Sem esse arquivo, ninguém recebe oferta. **A versão 1.1.0 do agente ainda ignora a oferta:** baixar e trocar sozinho vem na próxima.
+
+A chave é criada **uma vez**, no seu computador, e nunca vai para a VPS nem para o repositório. Guarde uma cópia fora dele: sem ela, os computadores não aceitam mais atualização. O comando mostra a parte pública, que vai no código do agente:
+
+```powershell
+cd server; go run ./cmd/assinar-agente -criar-chave
+```
+
+Para cada versão, assine o executável (a ferramenta o abre com `--version` para ler o número) e envie os dois com outro nome, trocando-os juntos no fim:
+
+```powershell
+cd server; go run ./cmd/assinar-agente ..\agent\target\release\velodesk-agent.exe
+scp ..\agent\target\release\velodesk-agent.exe root@SEU_DOMINIO:/opt/velodesk/agent/novo.exe
+scp ..\agent\target\release\velodesk-agent.json root@SEU_DOMINIO:/opt/velodesk/agent/novo.json
+ssh root@SEU_DOMINIO "cd /opt/velodesk/agent && mv novo.exe velodesk-agent.exe && mv novo.json velodesk-agent.json"
+```
+
+Para experimentar antes em poucos computadores, assine com `-so 111-222-333,444-555-666` e coloque o par em `/opt/velodesk/agent/teste/`, com os mesmos nomes. Para liberar a todos, mova os dois para a pasta principal. Para parar de oferecer, apague só o `.json`.
+
 ## 7. Backup
 
 Crie `/etc/cron.daily/velodesk-backup` com permissão `755`:

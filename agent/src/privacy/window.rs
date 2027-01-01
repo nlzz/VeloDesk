@@ -9,12 +9,13 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{w, Result, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::RegisterSuspendResumeNotification;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WIDTH: i32 = 400;
@@ -272,6 +273,11 @@ pub fn run(gate: Arc<ConsentGate>) -> Result<()> {
         if SetTimer(Some(window), 1, REFRESH_MS, None) == 0 {
             return Err(windows::core::Error::from_thread());
         }
+        // Sem a inscrição, notebooks modernos dormem sem avisar.
+        let recipient = HANDLE(window.0);
+        if let Err(e) = RegisterSuspendResumeNotification(recipient, DEVICE_NOTIFY_WINDOW_HANDLE) {
+            log::warn!("[Janela] A suspensão do Windows não será avisada: {e}");
+        }
         let _ = ShowWindow(window, SW_SHOWNORMAL);
 
         let mut msg = MSG::default();
@@ -446,13 +452,38 @@ fn act(action: Action) {
     refresh();
 }
 
+/// O que o Windows está prestes a fazer. Desligar e reiniciar chegam iguais.
+fn farewell(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<&'static str> {
+    match msg {
+        WM_ENDSESSION if wparam.0 == 0 => None, // alguém impediu
+        WM_ENDSESSION if lparam.0 as u32 & ENDSESSION_LOGOFF != 0 => Some("logoff"),
+        WM_ENDSESSION => Some("shutdown"),
+        WM_POWERBROADCAST if wparam.0 == PBT_APMSUSPEND as usize => Some("suspend"),
+        _ => None,
+    }
+}
+
+fn leave(reason: &'static str) {
+    if let Some(gate) = UI.with(|ui| ui.get().map(|ui| Arc::clone(&ui.gate))) {
+        gate.leave(reason);
+    }
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(reason) = farewell(msg, wparam, lparam) {
+        leave(reason);
+    }
     match msg {
+        WM_POWERBROADCAST if wparam.0 == PBT_APMRESUMEAUTOMATIC as usize => UI.with(|ui| {
+            if let Some(ui) = ui.get() {
+                ui.gate.back.notify_one();
+            }
+        }),
         WM_COMMAND if wparam.0 == BUTTON_ID => click(), // BN_CLICKED é 0 na palavra alta
         WM_TIMER => refresh(),
         WM_CTLCOLORSTATIC => return LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize),
@@ -467,6 +498,7 @@ unsafe extern "system" fn window_proc(
             if let Some(page) = UI.with(|ui| ui.get().and_then(|ui| ui.page.take())) {
                 page.close();
             }
+            leave("closed");
             PostQuitMessage(0);
         }
         _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -531,6 +563,20 @@ mod tests {
             (&active["code"], &active["support"]),
             (&"".into(), &"none".into())
         );
+    }
+
+    #[test]
+    fn windows_events_become_reasons() {
+        let reason = |msg, wparam, lparam: u32| farewell(msg, WPARAM(wparam), LPARAM(lparam as _));
+        assert_eq!(reason(WM_ENDSESSION, 1, 0), Some("shutdown"));
+        assert_eq!(reason(WM_ENDSESSION, 1, ENDSESSION_LOGOFF), Some("logoff"));
+        // Outro programa impediu o desligamento.
+        assert_eq!(reason(WM_ENDSESSION, 0, ENDSESSION_LOGOFF), None);
+        let suspend = PBT_APMSUSPEND as usize;
+        assert_eq!(reason(WM_POWERBROADCAST, suspend, 0), Some("suspend"));
+        let resume = PBT_APMRESUMEAUTOMATIC as usize;
+        assert_eq!(reason(WM_POWERBROADCAST, resume, 0), None);
+        assert_eq!(reason(WM_TIMER, 1, 0), None);
     }
 
     #[test]

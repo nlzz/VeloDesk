@@ -48,6 +48,10 @@ async fn main() -> anyhow::Result<()> {
             print_help();
             return Ok(());
         }
+        CliCommand::PrintVersion => {
+            println!("{}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         CliCommand::InstallService => {
             println!("Instalando VeloDeskAgent como Windows Service (AutoStart)...");
             install_service()?;
@@ -130,7 +134,10 @@ async fn main() -> anyhow::Result<()> {
     }
 
     log::info!("============================================================");
-    log::info!("  VeloDesk Host Agent v1.0.0 (Rust)");
+    log::info!(
+        "  VeloDesk Host Agent v{} (Rust)",
+        env!("CARGO_PKG_VERSION")
+    );
     log::info!("  Acesso e Suporte Remoto de Alta Performance");
     log::info!("  Captura: DXGI Desktop Duplication");
     log::info!("  Encoder: Windows Media Foundation (MFT) H.264");

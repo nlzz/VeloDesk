@@ -437,10 +437,12 @@ func (p *PostgresStore) CreateDevice(ctx context.Context, device *Device) error 
 	})
 }
 
-// TouchDevice registra a última presença do terminal no /ws.
-func (p *PostgresStore) TouchDevice(ctx context.Context, tenantID, deviceID uuid.UUID, hostname string) error {
-	return p.WithTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE devices SET hostname = $2, last_seen = NOW() WHERE id = $1`, deviceID, hostname)
+// TouchDevice registra a última presença do terminal no /ws e o que ele disse de si.
+func (p *PostgresStore) TouchDevice(ctx context.Context, device *Device) error {
+	return p.WithTenantTx(ctx, device.TenantID, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE devices SET hostname = $2, agent_version = $3, goodbye = $4, last_seen = NOW() WHERE id = $1
+		`, device.ID, device.Hostname, device.AgentVersion, device.Goodbye)
 		return err
 	})
 }
@@ -467,14 +469,14 @@ func (p *PostgresStore) GetDeviceByID(ctx context.Context, tenantID, deviceID uu
 		query := `
 			SELECT id, tenant_id, group_id, agent_id, hostname, os_info, status,
 			       terminal_profile, client_company_id, assigned_employee_user_id,
-			       last_seen, created_at, updated_at
+			       last_seen, created_at, updated_at, agent_version, goodbye
 			FROM devices WHERE id = $1
 		`
 		row := tx.QueryRowContext(ctx, query, deviceID)
 		return row.Scan(
 			&d.ID, &d.TenantID, &d.GroupID, &d.AgentID, &d.Hostname, &d.OSInfo, &d.Status,
 			&d.TerminalProfile, &d.ClientCompanyID, &d.AssignedEmployeeUserID,
-			&d.LastSeen, &d.CreatedAt, &d.UpdatedAt,
+			&d.LastSeen, &d.CreatedAt, &d.UpdatedAt, &d.AgentVersion, &d.Goodbye,
 		)
 	})
 	if err != nil {
@@ -492,14 +494,14 @@ func (p *PostgresStore) GetDeviceByAgentID(ctx context.Context, tenantID uuid.UU
 		query := `
 			SELECT id, tenant_id, group_id, agent_id, hostname, os_info, status,
 			       terminal_profile, client_company_id, assigned_employee_user_id,
-			       last_seen, created_at, updated_at
+			       last_seen, created_at, updated_at, agent_version, goodbye
 			FROM devices WHERE agent_id = $1
 		`
 		row := tx.QueryRowContext(ctx, query, agentID)
 		return row.Scan(
 			&d.ID, &d.TenantID, &d.GroupID, &d.AgentID, &d.Hostname, &d.OSInfo, &d.Status,
 			&d.TerminalProfile, &d.ClientCompanyID, &d.AssignedEmployeeUserID,
-			&d.LastSeen, &d.CreatedAt, &d.UpdatedAt,
+			&d.LastSeen, &d.CreatedAt, &d.UpdatedAt, &d.AgentVersion, &d.Goodbye,
 		)
 	})
 	if err != nil {
@@ -517,7 +519,7 @@ func (p *PostgresStore) ListDevices(ctx context.Context, tenantID uuid.UUID) ([]
 		query := `
 			SELECT id, tenant_id, group_id, agent_id, hostname, os_info, status,
 			       terminal_profile, client_company_id, assigned_employee_user_id,
-			       last_seen, created_at, updated_at
+			       last_seen, created_at, updated_at, agent_version, goodbye
 			FROM devices ORDER BY last_seen DESC
 		`
 		rows, err := tx.QueryContext(ctx, query)
@@ -531,7 +533,7 @@ func (p *PostgresStore) ListDevices(ctx context.Context, tenantID uuid.UUID) ([]
 			if err := rows.Scan(
 				&d.ID, &d.TenantID, &d.GroupID, &d.AgentID, &d.Hostname, &d.OSInfo, &d.Status,
 				&d.TerminalProfile, &d.ClientCompanyID, &d.AssignedEmployeeUserID,
-				&d.LastSeen, &d.CreatedAt, &d.UpdatedAt,
+				&d.LastSeen, &d.CreatedAt, &d.UpdatedAt, &d.AgentVersion, &d.Goodbye,
 			); err != nil {
 				return err
 			}
