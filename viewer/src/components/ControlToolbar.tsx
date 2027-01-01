@@ -8,8 +8,6 @@ import {
   Pin,
   PinOff,
   Zap,
-  MessageSquare,
-  UploadCloud,
   Sparkles,
 } from 'lucide-react';
 import { StatsBadge } from './StatsBadge';
@@ -20,10 +18,8 @@ interface ControlToolbarProps {
   stats: WebRTCStatsSummary | null;
   scaleMode: 'contain' | 'original' | 'fill';
   onScaleModeChange: (mode: 'contain' | 'original' | 'fill') => void;
-  onSendShortcut: (shortcut: 'ctrl_alt_del' | 'win_d' | 'ctrl_shift_esc' | 'alt_tab' | 'win_l') => void;
+  onSendShortcut: (shortcut: 'win_d' | 'ctrl_shift_esc' | 'alt_tab') => void;
   onDisconnect: () => void;
-  onOpenChat?: () => void;
-  onOpenFileTransfer?: () => void;
   onOpenAssistant?: () => void;
 }
 
@@ -34,8 +30,6 @@ export const ControlToolbar: React.FC<ControlToolbarProps> = ({
   onScaleModeChange,
   onSendShortcut,
   onDisconnect,
-  onOpenChat,
-  onOpenFileTransfer,
   onOpenAssistant,
 }) => {
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -57,7 +51,7 @@ export const ControlToolbar: React.FC<ControlToolbarProps> = ({
     }
   };
 
-  const handleShortcut = (shortcut: 'ctrl_alt_del' | 'win_d' | 'ctrl_shift_esc' | 'alt_tab' | 'win_l') => {
+  const handleShortcut = (shortcut: 'win_d' | 'ctrl_shift_esc' | 'alt_tab') => {
     onSendShortcut(shortcut);
     setShowShortcutsMenu(false);
   };
@@ -113,14 +107,6 @@ export const ControlToolbar: React.FC<ControlToolbarProps> = ({
             <div className="absolute left-0 mt-2 w-48 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1.5 z-50 text-xs">
               <button
                 type="button"
-                onClick={() => handleShortcut('ctrl_alt_del')}
-                className="w-full text-left px-3 py-2 hover:bg-brand-500/20 text-slate-200 flex items-center justify-between transition"
-              >
-                <span>Ctrl + Alt + Del</span>
-                <span className="text-[10px] text-slate-400 font-mono">Segurança</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => handleShortcut('win_d')}
                 className="w-full text-left px-3 py-2 hover:bg-brand-500/20 text-slate-200 flex items-center justify-between transition"
               >
@@ -142,14 +128,6 @@ export const ControlToolbar: React.FC<ControlToolbarProps> = ({
               >
                 <span>Alt + Tab</span>
                 <span className="text-[10px] text-slate-400 font-mono">Janelas</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleShortcut('win_l')}
-                className="w-full text-left px-3 py-2 hover:bg-brand-500/20 text-slate-200 flex items-center justify-between transition"
-              >
-                <span>Win + L</span>
-                <span className="text-[10px] text-slate-400 font-mono">Bloquear</span>
               </button>
             </div>
           )}
@@ -176,30 +154,6 @@ export const ControlToolbar: React.FC<ControlToolbarProps> = ({
         >
           {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
         </button>
-
-        {/* In-Session Chat */}
-        {onOpenChat && (
-          <button
-            type="button"
-            onClick={onOpenChat}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700/80 text-blue-400 hover:text-white transition"
-            title="Chat com o Operador Remoto"
-          >
-            <MessageSquare className="w-3.5 h-3.5" />
-          </button>
-        )}
-
-        {/* File Transfer */}
-        {onOpenFileTransfer && (
-          <button
-            type="button"
-            onClick={onOpenFileTransfer}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700/80 text-emerald-400 hover:text-white transition"
-            title="Transferir Arquivos (AMSI Scanned)"
-          >
-            <UploadCloud className="w-3.5 h-3.5" />
-          </button>
-        )}
 
         {/* Tela e diagnóstico para o Claude (só usuário master) */}
         {onOpenAssistant && (

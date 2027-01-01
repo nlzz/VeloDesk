@@ -24,6 +24,8 @@ const (
 	TypeSupportRequest     = "support_request"
 	TypeSupportAck         = "support_ack"
 	TypeSupportPolicy      = "support_policy"
+	TypeWatch              = "watch"
+	TypeChanged            = "changed"
 	TypePing               = "ping"
 	TypePong               = "pong"
 )
@@ -145,6 +147,12 @@ type SupportAckMessage struct {
 type SupportPolicyMessage struct {
 	Type    string `json:"type"`
 	Enabled bool   `json:"enabled"`
+}
+
+// WatchMessage inscreve um painel nos avisos de mudança; a resposta é só "changed", sem dizer o que mudou
+type WatchMessage struct {
+	Type     string `json:"type"`
+	TenantID string `json:"tenant_id,omitempty"` // só vale para o master, que não tem empresa no login
 }
 
 // HeartbeatMessage para manter conexão viva através de proxies e firewalls

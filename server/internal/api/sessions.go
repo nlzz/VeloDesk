@@ -1,25 +1,19 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
-	"velodesk-server/internal/audit"
 	"velodesk-server/internal/database"
 )
 
 type SessionHandler struct {
-	store    database.Store
-	auditMgr *audit.Manager
+	store database.Store
 }
 
-func NewSessionHandler(store database.Store, auditMgr *audit.Manager) *SessionHandler {
-	return &SessionHandler{
-		store:    store,
-		auditMgr: auditMgr,
-	}
+func NewSessionHandler(store database.Store) *SessionHandler {
+	return &SessionHandler{store: store}
 }
 
 func (h *SessionHandler) canAccessSession(r *http.Request, tenantID uuid.UUID, s *database.SessionLog) bool {
@@ -90,7 +84,7 @@ func (h *SessionHandler) HandleSessions(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
-// HandleSessionOperations lida com /api/v1/sessions/:id/*.
+// HandleSessionOperations lida com /api/v1/sessions/:id/*. Os envios são só para leitura: o navegador não prova que um arquivo chegou.
 func (h *SessionHandler) HandleSessionOperations(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetEffectiveTenantID(r)
 	if tenantID == uuid.Nil {
@@ -128,50 +122,6 @@ func (h *SessionHandler) HandleSessionOperations(w http.ResponseWriter, r *http.
 				transfers = []database.FileTransfer{}
 			}
 			JSONResponse(w, http.StatusOK, transfers)
-
-		case http.MethodPost:
-			if canonicalRole(getClaims(r)) == database.RoleCorporateAuditor {
-				ErrorResponse(w, http.StatusForbidden, "Auditor possui apenas permissão de leitura")
-				return
-			}
-			var req struct {
-				Filename   string `json:"filename"`
-				FileSize   int64  `json:"file_size"`
-				SHA256Hash string `json:"sha256_hash"`
-				Direction  string `json:"direction"`
-				Status     string `json:"status"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				ErrorResponse(w, http.StatusBadRequest, "Payload inválido")
-				return
-			}
-
-			ft := &database.FileTransfer{
-				ID:         uuid.New(),
-				TenantID:   tenantID,
-				SessionID:  sessionID,
-				Filename:   req.Filename,
-				FileSize:   req.FileSize,
-				SHA256Hash: req.SHA256Hash,
-				Direction:  req.Direction,
-				Status:     req.Status,
-			}
-
-			if err := h.store.CreateFileTransfer(r.Context(), ft); err != nil {
-				ErrorResponse(w, http.StatusInternalServerError, "Erro ao registrar transferência")
-				return
-			}
-
-			_, _ = h.auditMgr.RecordEvent(r.Context(), h.store, tenantID, audit.EventFileTransfer, map[string]interface{}{
-				"session_id":  sessionID,
-				"filename":    req.Filename,
-				"file_size":   req.FileSize,
-				"sha256_hash": req.SHA256Hash,
-				"direction":   req.Direction,
-				"status":      req.Status,
-			})
-
-			JSONResponse(w, http.StatusCreated, ft)
 
 		default:
 			ErrorResponse(w, http.StatusMethodNotAllowed, "Método não permitido")

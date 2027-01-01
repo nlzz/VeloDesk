@@ -178,7 +178,7 @@ CREATE TABLE IF NOT EXISTS file_transfers (
     file_size BIGINT NOT NULL,
     sha256_hash VARCHAR(64) NOT NULL,
     direction VARCHAR(32) NOT NULL,
-    status VARCHAR(32) DEFAULT 'COMPLETED',
+    status VARCHAR(32),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
@@ -222,6 +222,9 @@ ALTER TABLE tags ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES clie
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS terminal_profile VARCHAR(32) NOT NULL DEFAULT 'CORPORATE_MANAGED';
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES client_companies(id) ON DELETE RESTRICT;
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS assigned_employee_user_id UUID REFERENCES users(id) ON DELETE SET NULL;
+
+-- Um envio sem resultado não é um envio concluído
+ALTER TABLE file_transfers ALTER COLUMN status DROP DEFAULT;
 
 ALTER TABLE device_tags ADD COLUMN IF NOT EXISTS tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE;
 -- Backfill de tenant_id em device_tags para bancos v2.0 antes de ativar FORCE RLS

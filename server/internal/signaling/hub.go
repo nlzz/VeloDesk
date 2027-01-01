@@ -26,6 +26,8 @@ type Hub struct {
 	agents    map[uuid.UUID]*Client // device_id -> Client
 	viewers   map[string]*Client    // viewer_id -> Client
 	sessions  map[string]*Session   // session_id -> Session
+	watchers  map[*Client]uuid.UUID // painel aberto -> tenant que ele acompanha
+	notices   map[uuid.UUID]bool    // tenants com aviso já marcado
 	startTime time.Time
 	mu        sync.RWMutex
 }
@@ -39,6 +41,8 @@ func NewHub(cfg *config.Config, store database.Store, auditMgr *audit.Manager) *
 		agents:    make(map[uuid.UUID]*Client),
 		viewers:   make(map[string]*Client),
 		sessions:  make(map[string]*Session),
+		watchers:  make(map[*Client]uuid.UUID),
+		notices:   make(map[uuid.UUID]bool),
 		startTime: time.Now(),
 	}
 }
@@ -64,11 +68,57 @@ func (h *Hub) GetStats() Stats {
 	}
 }
 
-// IsOnline informa se o terminal tem uma conexão aberta agora.
-func (h *Hub) IsOnline(deviceID uuid.UUID) bool {
+// Presence informa se o terminal tem uma conexão aberta agora e quem o está atendendo por ela.
+func (h *Hub) Presence(deviceID uuid.UUID) (online bool, attendedBy string) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return h.agents[deviceID] != nil
+	agent := h.agents[deviceID]
+	if agent == nil {
+		return false, ""
+	}
+	for _, session := range h.sessions {
+		if session.Agent == agent && session.Approved {
+			return true, operatorName(session.Viewer.User)
+		}
+	}
+	return true, ""
+}
+
+// handleWatch inscreve um painel nos avisos da empresa. O primeiro sai na hora: a lista dele pode já estar velha.
+func (h *Hub) handleWatch(c *Client, raw []byte) {
+	var msg WatchMessage
+	if c.User == nil || json.Unmarshal(raw, &msg) != nil {
+		return
+	}
+	tenantID := c.User.TenantID
+	if database.IsPlatformProviderRole(c.User.Role) {
+		tenantID, _ = uuid.Parse(msg.TenantID)
+	}
+	h.mu.Lock()
+	h.watchers[c] = tenantID
+	h.mu.Unlock()
+	c.SendJSON(MessageEnvelope{Type: TypeChanged})
+}
+
+// Changed avisa os painéis da empresa de que a lista ou a fila mudou, no máximo uma vez por segundo.
+// Não diz o quê: quem recebe busca de novo, e a busca confere o acesso.
+func (h *Hub) Changed(tenantID uuid.UUID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.notices[tenantID] {
+		return
+	}
+	h.notices[tenantID] = true
+	time.AfterFunc(time.Second, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		delete(h.notices, tenantID)
+		for panel, watched := range h.watchers {
+			if watched == tenantID {
+				panel.SendJSON(MessageEnvelope{Type: TypeChanged})
+			}
+		}
+	})
 }
 
 // UnregisterClient limpa referências do cliente ao desconectar
@@ -78,8 +128,10 @@ func (h *Hub) UnregisterClient(c *Client) {
 	}
 
 	h.mu.Lock()
+	delete(h.watchers, c)
 	// Compara a conexão: após uma reconexão, o terminal já pertence ao cliente novo.
-	if c.Role == RoleAgent && h.agents[c.Device.ID] == c {
+	lost := c.Role == RoleAgent && h.agents[c.Device.ID] == c
+	if lost {
 		delete(h.agents, c.Device.ID)
 		log.Printf("[Signaling] Agente desconectado: ID %s", c.ID)
 	} else if c.Role == RoleViewer && c.ID != "" {
@@ -94,6 +146,9 @@ func (h *Hub) UnregisterClient(c *Client) {
 		}
 	}
 	h.mu.Unlock()
+	if lost {
+		h.Changed(c.Device.TenantID)
+	}
 
 	for _, session := range ended {
 		session.peerOf(c).SendJSON(DisconnectMessage{
@@ -144,6 +199,9 @@ func (h *Hub) HandleMessage(c *Client, raw []byte) {
 
 	case TypeDisconnect:
 		h.handleDisconnect(c, raw)
+
+	case TypeWatch:
+		h.handleWatch(c, raw)
 
 	case TypePing:
 		c.SendJSON(HeartbeatMessage{Type: TypePong})
@@ -200,6 +258,7 @@ func (h *Hub) handleRegister(c *Client, raw []byte) {
 	h.agents[c.Device.ID] = c
 	h.mu.Unlock()
 	h.touch(c)
+	h.Changed(c.Device.TenantID)
 
 	turnCreds := auth.GenerateTURNCredentials(
 		h.config.TurnSecret,

@@ -8,15 +8,17 @@ import (
 	"github.com/google/uuid"
 	"velodesk-server/internal/audit"
 	"velodesk-server/internal/database"
+	"velodesk-server/internal/signaling"
 )
 
 type TicketHandler struct {
 	store    database.Store
 	auditMgr *audit.Manager
+	sigHub   *signaling.Hub
 }
 
-func NewTicketHandler(store database.Store, auditMgr *audit.Manager) *TicketHandler {
-	return &TicketHandler{store: store, auditMgr: auditMgr}
+func NewTicketHandler(store database.Store, auditMgr *audit.Manager, sigHub *signaling.Hub) *TicketHandler {
+	return &TicketHandler{store: store, auditMgr: auditMgr, sigHub: sigHub}
 }
 
 // HandleTickets lida com a listagem escopada e abertura validada de chamados.
@@ -168,6 +170,7 @@ func (h *TicketHandler) HandleTickets(w http.ResponseWriter, r *http.Request) {
 			ErrorResponse(w, http.StatusInternalServerError, "Erro ao salvar chamado")
 			return
 		}
+		h.sigHub.Changed(tenantID)
 
 		ccIDStr := ""
 		if ticket.ClientCompanyID != nil {
@@ -276,6 +279,7 @@ func (h *TicketHandler) HandleTicketOperations(w http.ResponseWriter, r *http.Re
 				ErrorResponse(w, http.StatusBadRequest, "Falha ao atualizar status do chamado")
 				return
 			}
+			h.sigHub.Changed(tenantID)
 
 			JSONResponse(w, http.StatusOK, map[string]string{"status": req.Status})
 

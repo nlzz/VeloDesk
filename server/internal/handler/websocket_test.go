@@ -140,7 +140,7 @@ func TestTerminalEnrollsOnceThenUsesItsCredential(t *testing.T) {
 	if err != nil || stored.SecretHash == "" || strings.Contains(first.Credential, stored.SecretHash) {
 		t.Fatalf("o servidor deve guardar só o hash do segredo: %+v (%v)", stored, err)
 	}
-	if !e.hub.IsOnline(d.ID) {
+	if online, _ := e.hub.Presence(d.ID); !online {
 		t.Fatal("terminal conectado deveria aparecer online")
 	}
 	_ = conn.Close()

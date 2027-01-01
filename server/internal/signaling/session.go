@@ -69,6 +69,7 @@ func (h *Hub) handleConsent(c *Client, raw []byte) {
 	session.StartedAt = time.Now()
 	session.record.Lock()
 	h.mu.Unlock()
+	h.Changed(c.Device.TenantID)
 	err := h.recordStart(session)
 	session.record.Unlock()
 
@@ -134,6 +135,7 @@ func (h *Hub) recordEnd(s *Session, by *Client) {
 	if !s.Approved {
 		return
 	}
+	h.Changed(s.Agent.Device.TenantID)
 	s.record.Lock()
 	defer s.record.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)

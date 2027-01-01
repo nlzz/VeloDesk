@@ -10,9 +10,10 @@ import (
 
 const (
 	writeWait      = 10 * time.Second
-	pongWait       = 60 * time.Second
-	pingPeriod     = (pongWait * 9) / 10
-	maxMessageSize = 512 * 1024 // 512 KB (amplo para grandes SDPs)
+	pongWait       = 45 * time.Second // silêncio que derruba a conexão
+	pingPeriod     = 15 * time.Second
+	touchEvery     = 5 * time.Minute // de quanto em quanto tempo o último contato vai para o banco
+	maxMessageSize = 512 * 1024      // 512 KB (amplo para grandes SDPs)
 )
 
 type ClientRole string
@@ -54,10 +55,18 @@ func (c *Client) ReadPump() {
 		c.Close()
 	}()
 
-	c.Conn.SetReadLimit(maxMessageSize)
-	c.Conn.SetReadDeadline(time.Now().Add(pongWait))
-	c.Conn.SetPongHandler(func(string) error {
+	touched := time.Now()
+	alive := func() {
 		c.Conn.SetReadDeadline(time.Now().Add(pongWait))
+		if c.Role == RoleAgent && time.Since(touched) >= touchEvery {
+			touched = time.Now()
+			c.Hub.touch(c)
+		}
+	}
+	alive()
+	c.Conn.SetReadLimit(maxMessageSize)
+	c.Conn.SetPongHandler(func(string) error {
+		alive()
 		return nil
 	})
 
@@ -70,6 +79,7 @@ func (c *Client) ReadPump() {
 			break
 		}
 
+		alive()
 		c.Hub.HandleMessage(c, message)
 	}
 }

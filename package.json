@@ -13,7 +13,6 @@
     "test": "npm run test --workspace=viewer"
   },
   "dependencies": {
-    "@tanstack/react-table": "^8.21.3",
     "@tauri-apps/api": "^2.2.0",
     "lucide-react": "^0.475.0",
     "react": "^18.3.1",

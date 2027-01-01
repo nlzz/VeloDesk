@@ -9,10 +9,8 @@ interface RemoteSessionProps {
   stream: MediaStream | null;
   stats: WebRTCStatsSummary | null;
   onSendInput: (msg: InputMessage) => void;
-  onSendShortcut: (shortcut: 'ctrl_alt_del' | 'win_d' | 'ctrl_shift_esc' | 'alt_tab' | 'win_l') => void;
+  onSendShortcut: (shortcut: 'win_d' | 'ctrl_shift_esc' | 'alt_tab') => void;
   onDisconnect: () => void;
-  onOpenChat?: () => void;
-  onOpenFileTransfer?: () => void;
   onOpenAssistant?: () => void;
 }
 
@@ -23,8 +21,6 @@ export const RemoteSession: React.FC<RemoteSessionProps> = ({
   onSendInput,
   onSendShortcut,
   onDisconnect,
-  onOpenChat,
-  onOpenFileTransfer,
   onOpenAssistant,
 }) => {
   const [scaleMode, setScaleMode] = useState<'contain' | 'original' | 'fill'>('contain');
@@ -39,8 +35,6 @@ export const RemoteSession: React.FC<RemoteSessionProps> = ({
         onScaleModeChange={setScaleMode}
         onSendShortcut={onSendShortcut}
         onDisconnect={onDisconnect}
-        onOpenChat={onOpenChat}
-        onOpenFileTransfer={onOpenFileTransfer}
         onOpenAssistant={onOpenAssistant}
       />
 

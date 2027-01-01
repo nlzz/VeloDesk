@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"velodesk-server/internal/database"
@@ -17,6 +18,14 @@ type DeviceHandler struct {
 
 func NewDeviceHandler(store database.Store, sigHub *signaling.Hub) *DeviceHandler {
 	return &DeviceHandler{store: store, sigHub: sigHub}
+}
+
+// listedDevice é o computador como o painel o mostra: o cadastro mais o que o servidor sabe agora.
+type listedDevice struct {
+	database.Device
+	CompanyName      string `json:"company_name,omitempty"`
+	AttendedBy       string `json:"attended_by,omitempty"`
+	SecondsSinceSeen int64  `json:"seconds_since_seen"` // contado aqui: o relógio do técnico pode estar errado
 }
 
 // HandleDevices lista os dispositivos escopados por perfil/carteira. Novos só entram pelo cadastro no /ws.
@@ -61,14 +70,31 @@ func (h *DeviceHandler) HandleDevices(w http.ResponseWriter, r *http.Request) {
 		default:
 			filtered = devices
 		}
-		for i := range filtered {
-			filtered[i].Status = "OFFLINE"
-			if h.sigHub.IsOnline(filtered[i].ID) {
-				filtered[i].Status = "ONLINE"
+		companies, err := h.store.ListClientCompanies(r.Context(), tenantID)
+		if err != nil {
+			ErrorResponse(w, http.StatusInternalServerError, "Erro ao listar empresas-clientes")
+			return
+		}
+		names := make(map[uuid.UUID]string, len(companies))
+		for _, c := range companies {
+			names[c.ID] = c.Name
+		}
+		listed := make([]listedDevice, len(filtered))
+		for i, d := range filtered {
+			online, attendedBy := h.sigHub.Presence(d.ID)
+			d.Status = "OFFLINE"
+			if attendedBy != "" {
+				d.Status = "BUSY"
+			} else if online {
+				d.Status = "ONLINE"
+			}
+			listed[i] = listedDevice{Device: d, AttendedBy: attendedBy, SecondsSinceSeen: max(0, int64(time.Since(d.LastSeen).Seconds()))}
+			if d.ClientCompanyID != nil {
+				listed[i].CompanyName = names[*d.ClientCompanyID]
 			}
 		}
 
-		JSONResponse(w, http.StatusOK, filtered)
+		JSONResponse(w, http.StatusOK, listed)
 
 	default:
 		ErrorResponse(w, http.StatusMethodNotAllowed, "Método não permitido")

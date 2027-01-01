@@ -1,18 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import {
-  useReactTable,
-  getCoreRowModel,
-  getFilteredRowModel,
-  getSortedRowModel,
-  getPaginationRowModel,
-  ColumnDef,
-  flexRender,
-  SortingState,
-} from '@tanstack/react-table';
-import {
   Search,
   Monitor,
-  ArrowUpDown,
   Play,
   Tag as TagIcon,
   Folder,
@@ -23,7 +12,17 @@ import {
 import { RemoteDevice, DeviceGroup, DeviceTag, TenantInfo } from '../../services/api';
 import { DeviceActionModals } from './DeviceActionModals';
 import { EnrollmentModal } from './EnrollmentModal';
+import { deviceState, groupByCompany } from '../../utils/devices';
 import { canEnrollDevices, normalizeRole } from '../../utils/roles';
+
+/** Cada estado tem cor, forma e texto: só a cor não serve para quem não a distingue. */
+const LOOKS = {
+  on: { dot: 'bg-emerald-500 border-emerald-500', text: 'text-emerald-400' },
+  busy: { dot: 'bg-amber-400 border-slate-900 ring-2 ring-amber-400', text: 'text-amber-300' },
+  lost: { dot: 'border-dashed border-slate-500', text: 'text-slate-400' },
+};
+
+const countOn = (on: number, total: number) => `${on} ${on === 1 ? 'ligado' : 'ligados'} de ${total}`;
 
 interface DevicesViewProps {
   devices: RemoteDevice[];
@@ -31,6 +30,10 @@ interface DevicesViewProps {
   tags: DeviceTag[];
   onConnect: (agentId: string) => void;
   isLoading: boolean;
+  /** Hora da última lista recebida; null enquanto nenhuma chegou. */
+  freshAt: Date | null;
+  /** A última busca falhou: o que está na tela pode não valer mais. */
+  isStale: boolean;
   onRefresh?: () => void;
   tenant?: TenantInfo | null;
   role?: string;
@@ -42,14 +45,15 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   tags,
   onConnect,
   isLoading,
+  freshAt,
+  isStale,
   onRefresh,
   tenant,
   role,
 }) => {
-  const [globalFilter, setGlobalFilter] = useState('');
+  const [query, setQuery] = useState('');
   const [selectedGroup, setSelectedGroup] = useState<string>('all');
   const [selectedTag, setSelectedTag] = useState<string>('all');
-  const [sorting, setSorting] = useState<SortingState>([]);
 
   // Estados de Modais Rápidos
   const [isNewGroupOpen, setIsNewGroupOpen] = useState(false);
@@ -58,9 +62,8 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   const canEnroll = canEnrollDevices(role);
   const isTechnician = normalizeRole(role) === 'SUPPORT_AGENT';
 
-  // Filtra dispositivos por grupo e tag antes de alimentar a tabela
-  const filteredData = useMemo(() => {
-    return devices.filter((d) => {
+  const companies = useMemo(() => {
+    const chosen = devices.filter((d) => {
       if (selectedGroup !== 'all' && d.group_id !== selectedGroup) {
         return false;
       }
@@ -70,150 +73,8 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
       }
       return true;
     });
-  }, [devices, selectedGroup, selectedTag]);
-
-  // Definição das Colunas com TanStack Table
-  const columns = useMemo<ColumnDef<RemoteDevice>[]>(
-    () => [
-      {
-        accessorKey: 'status',
-        header: 'Status',
-        cell: ({ row }) => {
-          const status = row.original.status;
-          const isOnline = status === 'ONLINE';
-          return (
-            <div className="flex items-center gap-2">
-              <span className="relative flex h-2.5 w-2.5">
-                {isOnline && (
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                )}
-                <span
-                  className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
-                    isOnline ? 'bg-emerald-500' : 'bg-slate-600'
-                  }`}
-                />
-              </span>
-              <span
-                className={`text-xs font-semibold ${
-                  isOnline ? 'text-emerald-400' : 'text-slate-400'
-                }`}
-              >
-                {status}
-              </span>
-            </div>
-          );
-        },
-      },
-      {
-        accessorKey: 'hostname',
-        header: ({ column }) => (
-          <button
-            type="button"
-            className="flex items-center gap-1 hover:text-white"
-            onClick={() => column.toggleSorting(column.getIsSorted() === 'asc')}
-          >
-            <span>Nome do Host</span>
-            <ArrowUpDown className="w-3 h-3" />
-          </button>
-        ),
-        cell: ({ row }) => (
-          <div className="flex items-center gap-2">
-            <div className="p-1.5 rounded-lg bg-slate-800 text-blue-400">
-              <Monitor className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="font-semibold text-slate-100 text-xs">{row.original.hostname}</div>
-              <div className="text-[11px] text-slate-400 font-mono">{row.original.os_info || 'Windows'}</div>
-            </div>
-          </div>
-        ),
-      },
-      {
-        accessorKey: 'agent_id',
-        header: 'ID de Acesso',
-        cell: ({ row }) => (
-          <span className="font-mono text-xs font-bold text-blue-400 bg-blue-950/40 border border-blue-800/40 px-2 py-0.5 rounded">
-            {row.original.agent_id}
-          </span>
-        ),
-      },
-      {
-        id: 'tags',
-        header: 'Etiquetas / Tags',
-        cell: ({ row }) => {
-          const rowTags = row.original.tags || [];
-          return (
-            <div className="flex flex-wrap gap-1">
-              {rowTags.map((t) => (
-                <span
-                  key={t.id}
-                  className="text-[10px] font-semibold px-2 py-0.5 rounded-full border text-white shadow-sm"
-                  style={{
-                    backgroundColor: `${t.color_hex}25`,
-                    borderColor: t.color_hex,
-                    color: t.color_hex,
-                  }}
-                >
-                  {t.name}
-                </span>
-              ))}
-              {rowTags.length === 0 && <span className="text-slate-500 text-xs">—</span>}
-            </div>
-          );
-        },
-      },
-      {
-        accessorKey: 'last_seen',
-        header: 'Último Visto',
-        cell: ({ row }) => {
-          const date = new Date(row.original.last_seen);
-          return (
-            <span className="text-xs text-slate-400 font-mono">
-              {isNaN(date.getTime()) ? 'Agora' : date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}
-            </span>
-          );
-        },
-      },
-      {
-        id: 'actions',
-        header: 'Ação',
-        cell: ({ row }) => {
-          const isOnline = row.original.status === 'ONLINE';
-          return (
-            <button
-              type="button"
-              disabled={!isOnline}
-              onClick={() => onConnect(row.original.agent_id)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition shadow ${
-                isOnline
-                  ? 'bg-blue-600 hover:bg-blue-500 text-white cursor-pointer'
-                  : 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700/50'
-              }`}
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>Conectar</span>
-            </button>
-          );
-        },
-      },
-    ],
-    [onConnect]
-  );
-
-  const table = useReactTable({
-    data: filteredData,
-    columns,
-    state: {
-      globalFilter,
-      sorting,
-    },
-    onGlobalFilterChange: setGlobalFilter,
-    onSortingChange: setSorting,
-    getCoreRowModel: getCoreRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
-  });
+    return groupByCompany(chosen, query, tenant?.name ?? 'Computadores internos');
+  }, [devices, selectedGroup, selectedTag, query, tenant?.name]);
 
   return (
     <div className="space-y-4">
@@ -235,7 +96,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               )}
             </h2>
             <p className="text-xs text-slate-400">
-              {devices.length} máquina{devices.length === 1 ? '' : 's'} registrada{devices.length === 1 ? '' : 's'} no escritório
+              {freshAt && `${countOn(devices.filter((d) => d.status !== 'OFFLINE').length, devices.length)}${isStale ? '' : ' · atualizado agora'}`}
             </p>
           </div>
         </div>
@@ -276,10 +137,20 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         </div>
       </div>
 
+      <div role="status">
+        {isStale && freshAt && (
+          <p className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-2xl text-xs text-amber-200">
+            Sem atualização desde {freshAt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}. Tentando de novo...
+          </p>
+        )}
+      </div>
+
       {/* ========================================================================= */}
       {/* 2. ESTADO VAZIO: CARD CENTRAL ILUSTRADO DE BOAS-VINDAS */}
       {/* ========================================================================= */}
-      {devices.length === 0 && !isLoading ? (
+      {!freshAt ? (
+        isLoading && <p className="py-12 text-center text-xs text-slate-400">Carregando computadores...</p>
+      ) : devices.length === 0 ? (
         <div className="bg-slate-900 border border-slate-800 rounded-3xl p-8 sm:p-12 shadow-xl text-center space-y-6">
           <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-white mx-auto shadow-lg shadow-indigo-500/30">
             <Monitor className="w-8 h-8" />
@@ -324,7 +195,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               </div>
               <h4 className="text-xs font-bold text-slate-200">Pronto para conexão</h4>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                O computador aparece nesta tela como ONLINE enquanto o programa estiver aberto.
+                O computador aparece nesta tela como Ligado enquanto o programa estiver aberto.
               </p>
             </div>
           </div>
@@ -366,9 +237,10 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                 id="search-devices-input"
                 name="search_devices_query"
                 autoComplete="off"
-                value={globalFilter ?? ''}
-                onChange={(e) => setGlobalFilter(e.target.value)}
-                placeholder="Buscar por hostname ou ID..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                aria-label="Buscar computador, ID ou empresa"
+                placeholder="Buscar computador, ID ou empresa"
                 className="w-full bg-slate-800/80 border border-slate-700/60 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
@@ -414,86 +286,76 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           </div>
 
           {/* ========================================================================= */}
-          {/* 4. TABELA DE DISPOSITIVOS */}
+          {/* 4. COMPUTADORES POR EMPRESA */}
           {/* ========================================================================= */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  {table.getHeaderGroups().map((headerGroup) => (
-                    <tr key={headerGroup.id} className="bg-slate-800/60 border-b border-slate-800 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                      {headerGroup.headers.map((header) => (
-                        <th key={header.id} className="px-4 py-3">
-                          {header.isPlaceholder
-                            ? null
-                            : flexRender(header.column.columnDef.header, header.getContext())}
-                        </th>
-                      ))}
-                    </tr>
-                  ))}
-                </thead>
-                <tbody className="divide-y divide-slate-800/50">
-                  {table.getRowModel().rows.map((row) => (
-                    <tr key={row.id} className="hover:bg-slate-800/30 transition">
-                      {row.getVisibleCells().map((cell) => (
-                        <td key={cell.id} className="px-4 py-3.5 text-xs">
-                          {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                  {table.getRowModel().rows.length === 0 && !isLoading && (
-                    <tr>
-                      <td colSpan={columns.length} className="px-4 py-12 text-center space-y-3">
-                        <p className="text-slate-400 text-xs">
-                          Nenhum computador encontrado com os filtros selecionados.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setGlobalFilter('');
-                            setSelectedGroup('all');
-                            setSelectedTag('all');
-                          }}
-                          className="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-blue-400 bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 transition cursor-pointer"
-                        >
-                          Limpar Filtros
-                        </button>
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Rodapé e Paginação */}
-            <div className="px-4 py-3 bg-slate-850 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
-              <div>
-                Total: <span className="font-semibold text-slate-200">{filteredData.length}</span> máquina{filteredData.length === 1 ? '' : 's'} listada{filteredData.length === 1 ? '' : 's'}
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => table.previousPage()}
-                  disabled={!table.getCanPreviousPage()}
-                  className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed font-medium text-xs"
-                >
-                  Anterior
-                </button>
-                <span className="font-mono text-[11px]">
-                  Pág. {table.getState().pagination.pageIndex + 1} de {table.getPageCount() || 1}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => table.nextPage()}
-                  disabled={!table.getCanNextPage()}
-                  className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed font-medium text-xs"
-                >
-                  Próxima
-                </button>
-              </div>
-            </div>
+          <div className={`space-y-4 transition ${isStale ? 'grayscale opacity-60' : ''}`}>
+            {companies.map((company) => (
+              <section
+                key={company.id}
+                aria-label={company.name}
+                className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm"
+              >
+                <div className="px-4 py-3 bg-slate-800/60 border-b border-slate-800 flex items-baseline justify-between gap-3">
+                  <h3 className="text-sm font-bold text-slate-100">{company.name}</h3>
+                  <span className="text-xs text-slate-400 whitespace-nowrap">{countOn(company.on, company.devices.length)}</span>
+                </div>
+                <ul className="divide-y divide-slate-800/50">
+                  {company.devices.map((device) => {
+                    const state = deviceState(device);
+                    return (
+                      <li key={device.id} className="px-4 py-3 sm:min-h-[60px] flex flex-col sm:flex-row sm:items-center gap-x-4 gap-y-3">
+                        <div className="flex items-center gap-3 min-w-0 sm:w-64">
+                          <span aria-hidden className={`shrink-0 w-3 h-3 rounded-full border-2 ${LOOKS[state.look].dot}`} />
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-slate-100 break-words">{device.hostname}</div>
+                            <div className="text-xs font-mono text-slate-400">{device.agent_id}</div>
+                          </div>
+                        </div>
+                        <span className={`flex-1 text-sm ${LOOKS[state.look].text}`}>{state.text}</span>
+                        {device.tags?.map((t) => (
+                          <span
+                            key={t.id}
+                            className="self-start sm:self-auto text-[10px] font-semibold px-2 py-0.5 rounded-full border"
+                            style={{ backgroundColor: `${t.color_hex}25`, borderColor: t.color_hex, color: t.color_hex }}
+                          >
+                            {t.name}
+                          </span>
+                        ))}
+                        {state.look === 'on' && (
+                          <button
+                            type="button"
+                            onClick={() => onConnect(device.agent_id)}
+                            aria-label={`Conectar a ${device.hostname}`}
+                            className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-3 py-3.5 sm:py-2 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white transition shadow"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                            <span>Conectar</span>
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ))}
           </div>
+
+          {companies.length === 0 && (
+            <div className="px-4 py-12 text-center space-y-3">
+              <p className="text-slate-400 text-xs">Nenhum computador encontrado com os filtros selecionados.</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  setSelectedGroup('all');
+                  setSelectedTag('all');
+                }}
+                className="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-blue-400 bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 transition cursor-pointer"
+              >
+                Limpar Filtros
+              </button>
+            </div>
+          )}
         </>
       )}
 

@@ -77,9 +77,15 @@ export interface RemoteDevice {
   group_id?: string;
   agent_id: string;
   hostname: string;
-  os_info: string;
   status: 'ONLINE' | 'OFFLINE' | 'BUSY';
   last_seen: string;
+  /** Contado pelo servidor: o relógio deste computador pode estar errado. */
+  seconds_since_seen: number;
+  /** Vazios nos computadores da própria empresa. */
+  client_company_id?: string;
+  company_name?: string;
+  /** Técnico em atendimento agora; só quando o estado é BUSY. */
+  attended_by?: string;
   tags?: DeviceTag[];
 }
 
@@ -136,18 +142,6 @@ export interface SessionRecord {
   started_at: string;
   ended_at?: string;
   duration_seconds: number;
-}
-
-export interface FileTransferRecord {
-  id: string;
-  tenant_id: string;
-  session_id: string;
-  filename: string;
-  file_size: number;
-  sha256_hash: string;
-  direction: 'AGENT_TO_VIEWER' | 'VIEWER_TO_AGENT';
-  status: string;
-  created_at: string;
 }
 
 export class ApiError extends Error {
@@ -236,6 +230,7 @@ class ApiService {
     const response = await fetch(`${this.baseUrl}${path}`, {
       ...options,
       headers,
+      signal: AbortSignal.timeout(20_000), // o servidor desiste em 15 s
     }).catch(() => {
       throw new Error('Sem conexão com o servidor. Confira a internet e tente de novo.');
     });
@@ -510,22 +505,9 @@ class ApiService {
     return this.request<AuditVerificationResult>('/api/v1/audit/verify');
   }
 
-  // Sessions & Transfers
+  // Sessions
   public async listSessions(): Promise<SessionRecord[]> {
     return this.request<SessionRecord[]>('/api/v1/sessions');
-  }
-
-  public async logFileTransfer(sessionId: string, transfer: {
-    filename: string;
-    file_size: number;
-    sha256_hash: string;
-    direction: 'AGENT_TO_VIEWER' | 'VIEWER_TO_AGENT';
-    status: string;
-  }): Promise<FileTransferRecord> {
-    return this.request<FileTransferRecord>(`/api/v1/sessions/${sessionId}/transfers`, {
-      method: 'POST',
-      body: JSON.stringify(transfer),
-    });
   }
 }
 

@@ -225,24 +225,10 @@ export class WebRTCClient {
   }
 
   /**
-   * Envia mensagem arbitrária de controle (chat, transferência de arquivo) pelo canal velodesk-control.
-   */
-  public sendControl(data: any): void {
-    if (this.controlChannel && this.controlChannel.readyState === 'open') {
-      try {
-        const payload = typeof data === 'string' ? data : JSON.stringify(data);
-        this.controlChannel.send(payload);
-      } catch (err) {
-        console.warn('[WebRTC] Erro ao enviar mensagem de controle:', err);
-      }
-    }
-  }
-
-  /**
    * Envia comando de controle ou atalho especial do sistema.
    */
   public sendSpecialShortcut(
-    shortcut: 'ctrl_alt_del' | 'win_d' | 'ctrl_shift_esc' | 'alt_tab' | 'win_l'
+    shortcut: 'win_d' | 'ctrl_shift_esc' | 'alt_tab'
   ): void {
     // Envia comando formal pelo canal velodesk-control
     if (this.controlChannel && this.controlChannel.readyState === 'open') {

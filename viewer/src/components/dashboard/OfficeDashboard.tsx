@@ -6,9 +6,8 @@ import { HelpdeskView } from './HelpdeskView';
 import { AuditView } from './AuditView';
 import { ConnectionModal } from '../ConnectionModal';
 import { RemoteSession } from '../RemoteSession';
-import { InSessionChat, ChatMessage } from '../InSessionChat';
-import { FileTransferModal } from '../FileTransferModal';
 import { AssistantModal } from '../AssistantModal';
+import { inOrder, keepFresh } from '../../services/live';
 import { SignalingClient } from '../../services/signaling';
 import { WebRTCClient } from '../../services/webrtc';
 import { InputMessage } from '../../protocol/input';
@@ -52,6 +51,8 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
   const [tickets, setTickets] = useState<HelpdeskTicket[]>([]);
   const [isLoadingDashboard, setIsLoadingDashboard] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [freshAt, setFreshAt] = useState<Date | null>(null);
+  const [isStale, setIsStale] = useState(false);
 
   // Sessão WebRTC & Viewer Integrado
   const [sessionState, setSessionState] = useState<'idle' | 'connecting' | 'connected'>('idle');
@@ -61,12 +62,8 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [stats, setStats] = useState<WebRTCStatsSummary | null>(null);
 
-  // Ferramentas em Sessão (Chat & Transferência de Arquivos)
-  const [isChatOpen, setIsChatOpen] = useState(false);
-  const [isFileTransferOpen, setIsFileTransferOpen] = useState(false);
   const [isAssistantOpen, setIsAssistantOpen] = useState(false);
   const [assistAnswer, setAssistAnswer] = useState<AssistReportMessage | null>(null);
-  const [sessionChatMessages, setSessionChatMessages] = useState<ChatMessage[]>([]);
 
   const signalingRef = useRef<SignalingClient | null>(null);
   const webrtcRef = useRef<WebRTCClient | null>(null);
@@ -100,28 +97,40 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
 
   useEffect(loadUser, [loadUser]);
 
+  const [showLists] = useState(() =>
+    inOrder<[RemoteDevice[], HelpdeskTicket[]]>(([devs, tcks]) => {
+      setDevices(devs);
+      setTickets(tcks);
+      setFreshAt(new Date());
+      setIsStale(false);
+    })
+  );
+
+  // O que muda sem ninguém clicar aqui: computadores e chamados
+  const refreshLists = useCallback(async () => {
+    try {
+      await showLists(Promise.all([api.listDevices(), api.listTickets()]));
+    } catch (err) {
+      setIsStale(true);
+      throw err;
+    }
+  }, [showLists]);
+
   // Carrega Dispositivos, Grupos e Tickets do Tenant
   const loadDashboardData = useCallback(async () => {
     if (!api.getToken()) return;
     setIsLoadingDashboard(true);
     setLoadError(null);
     try {
-      const [devs, grps, tgs, tcks] = await Promise.all([
-        api.listDevices(),
-        api.listGroups(),
-        api.listTags(),
-        api.listTickets(),
-      ]);
-      setDevices(devs);
+      const [grps, tgs] = await Promise.all([api.listGroups(), api.listTags(), refreshLists()]);
       setGroups(grps);
       setTags(tgs);
-      setTickets(tcks);
     } catch (err: any) {
       setLoadError(err.message);
     } finally {
       setIsLoadingDashboard(false);
     }
-  }, []);
+  }, [refreshLists]);
 
   useEffect(() => {
     if (api.getToken()) {
@@ -129,20 +138,10 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
     }
   }, [loadDashboardData]);
 
-  // Chamados e computadores online mudam sem ninguém clicar aqui.
-  useEffect(() => {
-    const timer = window.setInterval(async () => {
-      if (document.hidden || !api.getToken()) return;
-      try {
-        const [devs, tcks] = await Promise.all([api.listDevices(), api.listTickets()]);
-        setDevices(devs);
-        setTickets(tcks);
-      } catch (err) {
-        console.warn('[Dashboard] Fila não atualizada:', err);
-      }
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, []);
+  useEffect(
+    () => keepFresh(() => refreshLists().catch((err) => console.warn('[Dashboard] Lista não atualizada:', err))),
+    [refreshLists]
+  );
 
   // Inicializa clientes de Sinalização e WebRTC
   useEffect(() => {
@@ -266,8 +265,6 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
     setStream(null);
     setStats(null);
     setSessionState('idle');
-    setIsChatOpen(false);
-    setIsFileTransferOpen(false);
     setIsAssistantOpen(false);
   }, []);
 
@@ -292,41 +289,6 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
     signalingRef.current?.sendAssistRequest(currentSessionIdRef.current);
   };
 
-  // Chat em Sessão
-  const handleSendChatMessage = (text: string) => {
-    const newMsg: ChatMessage = {
-      id: Math.random().toString(),
-      sender: 'tech',
-      text,
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    };
-    setSessionChatMessages((prev) => [...prev, newMsg]);
-    if (webrtcRef.current) {
-      webrtcRef.current.sendControl({ type: 'chat', text });
-    }
-  };
-
-  // Transferência de Arquivo
-  const handleSendFile = async (file: File, sha256: string) => {
-    if (currentSessionIdRef.current) {
-      await api.logFileTransfer(currentSessionIdRef.current, {
-        filename: file.name,
-        file_size: file.size,
-        sha256_hash: sha256,
-        direction: 'VIEWER_TO_AGENT',
-        status: 'COMPLETED',
-      });
-    }
-    if (webrtcRef.current) {
-      webrtcRef.current.sendControl({
-        type: 'file_start',
-        filename: file.name,
-        size: file.size,
-        sha256,
-      });
-    }
-  };
-
   const handleLogout = () => {
     api.logout();
     navigate('/login', { replace: true });
@@ -345,22 +307,7 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
           onSendInput={handleSendInput}
           onSendShortcut={handleSendShortcut}
           onDisconnect={disconnectSession}
-          onOpenChat={() => setIsChatOpen(!isChatOpen)}
-          onOpenFileTransfer={() => setIsFileTransferOpen(true)}
           onOpenAssistant={isPlatformProviderRole(user?.role) ? handleOpenAssistant : undefined}
-        />
-
-        <InSessionChat
-          isOpen={isChatOpen}
-          onClose={() => setIsChatOpen(false)}
-          messages={sessionChatMessages}
-          onSendMessage={handleSendChatMessage}
-        />
-
-        <FileTransferModal
-          isOpen={isFileTransferOpen}
-          onClose={() => setIsFileTransferOpen(false)}
-          onSendFile={handleSendFile}
         />
 
         {isAssistantOpen && <AssistantModal answer={assistAnswer} onClose={() => setIsAssistantOpen(false)} />}
@@ -450,6 +397,8 @@ export const OfficeDashboard: React.FC<OfficeDashboardProps> = ({ defaultTab = '
             tags={tags}
             onConnect={askForCode}
             isLoading={isLoadingDashboard}
+            freshAt={freshAt}
+            isStale={isStale}
             onRefresh={loadDashboardData}
             tenant={tenant}
             role={user?.role}

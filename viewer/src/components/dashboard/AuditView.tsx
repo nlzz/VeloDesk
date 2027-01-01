@@ -175,7 +175,8 @@ export const AuditView: React.FC = () => {
                     <td className="px-4 py-3 font-bold text-blue-400">#{evt.sequence_number}</td>
                     <td className="px-4 py-3 font-sans font-bold text-slate-200">
                       <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-xs">
-                        {evt.event_type}
+                        {/* O painel antigo gravava o envio como concluído sem enviar nada */}
+                        {evt.event_type === 'FILE_TRANSFER' ? 'Envio não comprovado' : evt.event_type}
                       </span>
                     </td>
                     <td className="px-4 py-3 text-slate-400" title={evt.payload_hash}>

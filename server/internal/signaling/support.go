@@ -127,6 +127,7 @@ func (h *Hub) openTicket(device *database.Device, text string) string {
 		log.Printf("[Signaling] Chamado do terminal %s não gravado: %v", device.AgentID, err)
 		return failed
 	}
+	h.Changed(device.TenantID)
 	if _, err := h.auditMgr.RecordEvent(ctx, h.store, device.TenantID, audit.EventTicketCreated, map[string]interface{}{
 		"ticket_id":        ticket.ID.String(),
 		"subject":          ticket.Subject,

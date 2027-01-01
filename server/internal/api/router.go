@@ -25,8 +25,8 @@ func SetupRouter(
 	breakGlassHandler := NewBreakGlassHandler(store, auditMgr, sigHub)
 	deviceHandler := NewDeviceHandler(store, sigHub)
 	enrollmentHandler := NewEnrollmentHandler(store, cfg, auditMgr)
-	ticketHandler := NewTicketHandler(store, auditMgr)
-	sessionHandler := NewSessionHandler(store, auditMgr)
+	ticketHandler := NewTicketHandler(store, auditMgr, sigHub)
+	sessionHandler := NewSessionHandler(store)
 	auditHandler := NewAuditHandler(store, auditMgr)
 
 	// Middlewares base
