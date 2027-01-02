@@ -138,4 +138,4 @@ Um executável de teste na pasta temporária, que o dono abre uma vez e responde
 
 ## Parte B: instalar e trocar de versão
 
-A prova passou (Task 7). Falta detalhar num complemento a este plano: instalação em `%ProgramFiles%\VeloDesk` com um "Sim", serviço que vigia dois processos (a janela com a conta da pessoa; captura, mouse e teclado com a conta do sistema), identidade em `%ProgramData%` só para o sistema e administradores, ícone, janela que esconde em vez de fechar, conferir e baixar a oferta, e o serviço trocando a versão e voltando à anterior se a nova não conectar em 2 minutos. A entrega só termina com `1.1.0` → `1.1.1` → `1.1.2` de ponta a ponta.
+A prova passou (Task 7). O detalhamento está em [Entrega 2, parte B](2027-01-01-instalacao-e-troca-de-versao.md), com a decisão do dono sobre as perguntas do Windows. A entrega só termina com `1.1.0` → `1.1.1` → `1.1.2` de ponta a ponta.
