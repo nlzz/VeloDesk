@@ -10,7 +10,7 @@ A diferença para os outros dois tipos importa e decide o desenho:
 
 - **Tipo 1** é a empresa de suporte acessando o **cliente** dela: com código por atendimento.
 - **Tipo 2** é a empresa vigiando os **próprios** funcionários: você decidiu sem aviso na tela, amparado no contrato e nas reuniões com essas mesmas pessoas.
-- **Tipo 3 é você, de fora, entrando e controlando a máquina de uma empresa cliente.** Perante a LGPD, você é o **operador** e a empresa é a **controladora** (art. 5): você só age sob a instrução dela (art. 39), e responde **solidariamente** se agir fora disso (art. 42, §1º, I). Por isso, aqui, a autorização tem de partir da empresa e o acesso precisa ser visível — é o que o levantamento de RMM e a LGPD apontam.
+- **Tipo 3 é você, de fora, entrando e controlando a máquina de uma empresa cliente.** Perante a LGPD, você é o **operador** e a empresa é a **controladora** (art. 5): você só age sob a instrução dela (art. 39), e responde **solidariamente** se agir fora disso (art. 42, §1º, I). Por isso, aqui, a autorização tem de partir da empresa e o acesso precisa ser visível **para ela** — é o que o levantamento de RMM e a LGPD apontam. No tipo 3 essa visibilidade é o **painel da empresa** (sessões ativas e histórico), não um aviso na tela do funcionário (ver a decisão abaixo).
 
 ## O esqueleto já existe: o break-glass
 
@@ -20,7 +20,7 @@ O código de hoje já tem quase tudo, e de forma defensável (`server/internal/s
 - a liberação tem prazo (hoje até 4 h) e pode ser revogada, e **revogar corta na hora, mesmo numa sessão aberta** (`CutUser`);
 - cada acesso grava um evento imutável `PROVIDER_BREAK_GLASS_ACCESS` com quem, papel, terminal e IP.
 
-Isto já cobre o registro (LGPD art. 37), a instrução da empresa (art. 39) e a revogabilidade. O tipo 3 é esse esqueleto com **uma autorização que dura**, no lugar das 4 horas, mais **um aviso na tela**.
+Isto já cobre o registro (LGPD art. 37), a instrução da empresa (art. 39) e a revogabilidade. O tipo 3 é esse esqueleto com **uma autorização que dura**, no lugar das 4 horas, mais a **visibilidade pela empresa** (painel de sessões ativas e histórico).
 
 ## O desenho
 
@@ -42,7 +42,7 @@ Isto já cobre o registro (LGPD art. 37), a instrução da empresa (art. 39) e a
 
 ## As três decisões que são suas
 
-1. **Oferecer o acesso permanente, ou ficar no break-glass de prazo que já funciona?** É a decisão de negócio e jurídica: o acesso que dura aumenta o risco solidário do art. 42 se algum dia rodar fora da instrução da empresa, e pede o contrato/DPA controlador-operador. A mais importante.
+1. **Acesso permanente: decidido — sim, silencioso** (no lugar do break-glass de 4 h). O que fica a cargo do advogado é o que o torna legítimo: o contrato/DPA controlador-operador, porque o acesso que dura aumenta o risco solidário do art. 42 se algum dia rodar fora da instrução da empresa. É o ponto mais importante para o jurídico.
 2. **Aviso na tela: decidido — nada na tela.** Em troca, a visibilidade da empresa (item 5) vira obrigatória e passa a ser o que sustenta a legitimidade do acesso.
 3. **Quem segura a chave:** confirmado no desenho — nasce desligado, só a empresa liga, com validade e revogação imediata, e você nunca religa sem novo aceite dela.
 
@@ -64,7 +64,7 @@ Isto já cobre o registro (LGPD art. 37), a instrução da empresa (art. 39) e a
 
 - **Silencioso sem aviso é a maior exposição, e foi a escolha.** Sem nada na tela, a defesa da empresa depende inteira do contrato, do aceite registrado e do painel de visibilidade; é o ponto que o advogado precisa validar antes do primeiro cliente.
 - **Responsabilidade solidária (art. 42).** Um acesso fora do que a empresa autorizou equipara você à controladora. A autorização registrada e a revogação que corta de fato são o que seguram isso.
-- **Não conferido:** se o banner do agente consegue mesmo ser não-fechável no Windows durante a sessão — validar antes de prometer.
+- **A auditoria de hoje grava menos do que este desenho promete:** o `PROVIDER_BREAK_GLASS_ACCESS` não guarda `role` nem `ip` (`device.go`, `middleware.go`), e o login do provedor não é auditado (`auth.go`). Fechar isso é parte de construir o tipo 3, não opcional.
 
 ## Onde encaixa
 

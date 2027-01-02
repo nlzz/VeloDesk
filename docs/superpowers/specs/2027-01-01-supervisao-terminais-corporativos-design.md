@@ -82,7 +82,7 @@ No terminal corporativo com a supervisão ligada, o gerente (`COMPANY_ADMIN`) e,
 - **Ver a tela ao vivo:** o mesmo vídeo do atendimento comum, já pronto e provado (captura DXGI + H.264). O que muda é só a aprovação: em vez de esperar o código, o agente aprova sozinho porque a política manda.
 - **Múltiplos monitores (requisito):** hoje a captura pega **só o monitor principal** (`agent/src/capture/mod.rs`, limite já assumido). A supervisão e a tela ao vivo precisam de **todos os monitores** — um de cada vez, com o gerente escolhendo, ou lado a lado. É trabalho novo de captura, para as duas partes (ver ao vivo e a imagem da ocorrência).
 - **Assumir o controle:** o mesmo canal de mouse e teclado do atendimento (`velodesk-input`, já ordenado e com reenvio). A preempção local de 3 s (`agent/src/privacy/lockout.rs`) continua: se a pessoa mexe no mouse, o comando remoto dá passagem, para os dois não brigarem.
-- **Silencioso = sem o clique da pessoa,** não escondido. O indicador permanente na bandeja continua à vista, e o acesso inteiro vai para a auditoria.
+- **Silencioso = sem o clique da pessoa.** Nada aparece na tela durante o acesso (decisão do dono, abaixo); o que sustenta a transparência é o contrato, as reuniões, a ciência registrada e a auditoria.
 - **O que o agente precisa ganhar:** quando chega um `incoming_connection` e o terminal é corporativo com política válida, aprovar sem mostrar a pergunta nem pedir código (`agent/src/privacy/consent.rs`, hoje `approve` exige código; `signaling/client.rs:357`).
 
 ### Silencioso de verdade (decidido pelo dono em 2027-01-01)
@@ -115,13 +115,13 @@ Segue a ordem já aprovada no desenho de presença. A supervisão **não** vem a
 
 - **Entrega 2 (em prova agora):** acesso com a conta do sistema. Base de tudo aqui.
 - **Entrega 4-S (esta, parte A):** registro de uso, ciência, ocorrência, notificação. Sem imagem de navegador.
-- **Entrega 4-S (parte B):** acesso silencioso ver + controlar, com a política de contrato e a bandeja permanente.
+- **Entrega 4-S (parte B):** acesso silencioso ver + controlar, com a política de contrato; a transparência é o contrato, as reuniões e a ciência registrada, não um sinal na tela.
 - **Imagem de jogo na ocorrência:** junto da parte A, só se você aprovar a mudança no módulo 5.
 
 ## Não fazer
 
 - Supervisão, imagem ou acesso silencioso em terminal de **cliente**. Nunca.
-- Qualquer coleta **sem** o indicador permanente na bandeja ligado.
+- Qualquer coleta **sem** a ciência registrada do funcionário (contrato + reuniões + "Entendi" com data no servidor).
 - Registrar **tudo** que a pessoa abre: só o que bate na lista; o resto morre no computador.
 - Teclas digitadas, microfone, câmera, gravação contínua de tela, leitura de conteúdo de conversa. Continuam proibidos.
 - Gravar nome ou site na cadeia de auditoria (ela não se apaga): lá vai só o número da ocorrência e o código de verificação.
