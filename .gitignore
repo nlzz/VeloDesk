@@ -27,3 +27,7 @@ infra/.env.dev
 tmp/
 .DS_Store
 Thumbs.db
+
+# Só nesta máquina: dados da VPS e permissões locais do Claude Code
+.agents/rules/vps-staycloud.md
+.claude/settings.local.json
