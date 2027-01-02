@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -98,14 +99,16 @@ func (h *BreakGlassHandler) HandleGrants(w http.ResponseWriter, r *http.Request)
 		}
 
 		if h.auditMgr != nil {
-			_, _ = h.auditMgr.RecordEvent(r.Context(), h.store, tenantID, audit.EventBreakGlassGranted, map[string]interface{}{
+			if _, err := h.auditMgr.RecordEvent(r.Context(), h.store, tenantID, audit.EventBreakGlassGranted, map[string]interface{}{
 				"grant_id":         grant.ID.String(),
 				"provider_user_id": grant.ProviderUserID.String(),
 				"approved_by":      grant.ApprovedByUserID.String(),
 				"scope":            grant.Scope,
 				"reason":           grant.Reason,
 				"expires_at":       grant.ExpiresAt.Format(time.RFC3339),
-			})
+			}); err != nil {
+				log.Printf("[Auditoria] Falha ao registrar concessão break-glass: %v", err)
+			}
 		}
 
 		JSONResponse(w, http.StatusCreated, grant)
@@ -156,10 +159,12 @@ func (h *BreakGlassHandler) HandleGrantAction(w http.ResponseWriter, r *http.Req
 	}
 
 	if h.auditMgr != nil {
-		_, _ = h.auditMgr.RecordEvent(r.Context(), h.store, tenantID, audit.EventBreakGlassRevoked, map[string]interface{}{
+		if _, err := h.auditMgr.RecordEvent(r.Context(), h.store, tenantID, audit.EventBreakGlassRevoked, map[string]interface{}{
 			"grant_id":   grantID.String(),
 			"revoked_by": claims.UserID.String(),
-		})
+		}); err != nil {
+			log.Printf("[Auditoria] Falha ao registrar revogação break-glass: %v", err)
+		}
 	}
 
 	JSONResponse(w, http.StatusOK, map[string]bool{"revoked": true})

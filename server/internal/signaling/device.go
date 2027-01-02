@@ -174,6 +174,7 @@ func (h *Hub) deviceForProvider(ctx context.Context, user *auth.JWTClaims, agent
 		if _, err := h.auditMgr.RecordEvent(ctx, h.store, device.TenantID, audit.EventBreakGlassAccess, map[string]interface{}{
 			"grant_id":         grant.ID.String(),
 			"provider_user_id": user.UserID.String(),
+			"role":             user.Role,
 			"scope":            grant.Scope,
 			"agent_id":         agentID,
 		}); err != nil {

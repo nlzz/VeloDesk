@@ -22,6 +22,9 @@ fn may_type(default_screen: bool, banner_visible: bool) -> bool {
     default_screen || banner_visible
 }
 
+/// Liga quando o envio começa a ser retido, para o aviso em log sair uma vez por período, não por evento
+static INPUT_RETAINED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Contrato para injeção de eventos de entrada no sistema operacional
 pub trait InputInjector: Send + Sync {
     /// Injeta um evento de entrada recebido do operador
@@ -77,15 +80,27 @@ impl DefaultInputInjector {
 
 impl InputInjector for DefaultInputInjector {
     fn inject(&self, msg: &InputMessage) -> Result<(), InjectError> {
-        // Sem permissão para a tela em uso, o próprio Windows recusa o envio.
-        let default_screen = desktop::follow_input().unwrap_or(true);
+        // Na dúvida (erro ao ler a tela em uso), trata como tela segura: só digita com o aviso à
+        // vista. Antes era `unwrap_or(true)`, que liberava o envio sem aviso se a leitura falhasse.
+        let default_screen = desktop::follow_input().unwrap_or(false);
         // Soltar vale sempre: uma tecla presa seria pior.
         let release = matches!(
             msg,
             InputMessage::KeyUp { .. } | InputMessage::MouseUp { .. }
         );
+        use std::sync::atomic::Ordering::Relaxed;
         if !release && !may_type(default_screen, banner::on_secure_screen()) {
+            // Descartar sem rastro deixaria "o controle parou" impossível de diagnosticar em campo.
+            if !INPUT_RETAINED.swap(true, Relaxed) {
+                log::warn!(
+                    "[InputInjector] Entrada remota retida: a tela em uso não foi confirmada e o \
+                     aviso não está à vista. Sem a conta do sistema isso é esperado na tela segura."
+                );
+            }
             return Ok(());
+        }
+        if INPUT_RETAINED.swap(false, Relaxed) {
+            log::info!("[InputInjector] Entrada remota liberada novamente.");
         }
         match msg {
             InputMessage::MouseMove { x, y } => {

@@ -21,13 +21,26 @@ type Argon2Params struct {
 	KeyLength   uint32
 }
 
-// DefaultArgon2Params configurações padrão recomendadas pela OWASP.
+// DefaultArgon2Params: mínimo recomendado pela OWASP (m=19 MiB, t=2, p=1). Memória baixa e p=1
+// evitam que logins simultâneos esgotem a RAM da VPS (antes eram 64 MB e p=4: ~40 logins = >2,5 GB).
 var DefaultArgon2Params = &Argon2Params{
-	Memory:      64 * 1024, // 64 MB
-	Iterations:  1,
-	Parallelism: 4,
+	Memory:      19 * 1024, // 19 MiB
+	Iterations:  2,
+	Parallelism: 1,
 	SaltLength:  16,
 	KeyLength:   32,
+}
+
+// hashSlots limita quantos cálculos Argon2id rodam ao mesmo tempo, em todo o servidor. Sem isso,
+// uma rajada de logins de IPs diferentes (o limite por IP não basta) derrubaria a VPS por OOM.
+// No pior caso, 8 verificações de hashes antigos (64 MiB, ainda na base até haver rehash no login)
+// ≈ 512 MiB — bem abaixo dos 4 GB; hashes novos usam 19 MiB. Quem passar disso espera a vez.
+var hashSlots = make(chan struct{}, 8)
+
+func idKey(password, salt []byte, p *Argon2Params) []byte {
+	hashSlots <- struct{}{}
+	defer func() { <-hashSlots }()
+	return argon2.IDKey(password, salt, p.Iterations, p.Memory, p.Parallelism, p.KeyLength)
 }
 
 var (
@@ -46,14 +59,7 @@ func HashPassword(password string, params *Argon2Params) (string, error) {
 		return "", fmt.Errorf("falha ao gerar salt criptográfico: %w", err)
 	}
 
-	hash := argon2.IDKey(
-		[]byte(password),
-		salt,
-		params.Iterations,
-		params.Memory,
-		params.Parallelism,
-		params.KeyLength,
-	)
+	hash := idKey([]byte(password), salt, params)
 
 	b64Salt := base64.RawStdEncoding.EncodeToString(salt)
 	b64Hash := base64.RawStdEncoding.EncodeToString(hash)
@@ -106,14 +112,7 @@ func VerifyPassword(password, encodedHash string) (bool, error) {
 	}
 	params.KeyLength = uint32(len(expectedHash))
 
-	calculatedHash := argon2.IDKey(
-		[]byte(password),
-		salt,
-		params.Iterations,
-		params.Memory,
-		params.Parallelism,
-		params.KeyLength,
-	)
+	calculatedHash := idKey([]byte(password), salt, params)
 
 	if subtle.ConstantTimeCompare(calculatedHash, expectedHash) == 1 {
 		return true, nil

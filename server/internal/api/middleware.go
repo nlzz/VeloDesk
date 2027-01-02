@@ -256,13 +256,17 @@ func BreakGlassMiddleware(store database.Store, auditMgr *audit.Manager, require
 			}
 
 			if auditMgr != nil {
-				_, _ = auditMgr.RecordEvent(r.Context(), store, tenantID, audit.EventBreakGlassAccess, map[string]interface{}{
+				if _, err := auditMgr.RecordEvent(r.Context(), store, tenantID, audit.EventBreakGlassAccess, map[string]interface{}{
 					"grant_id":         grant.ID.String(),
 					"provider_user_id": claims.UserID.String(),
+					"role":             claims.Role,
+					"ip":               auth.ClientIP(r),
 					"scope":            requiredScope,
 					"method":           r.Method,
 					"path":             r.URL.Path,
-				})
+				}); err != nil {
+					log.Printf("[Auditoria] Falha ao registrar acesso break-glass (%s): %v", r.URL.Path, err)
+				}
 			}
 
 			ctx := context.WithValue(r.Context(), ContextKeyBreakGlass, grant)

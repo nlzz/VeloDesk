@@ -112,6 +112,11 @@ func (h *Handler) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	client.ReadPump()
 }
 
+// updateSlots limita quantas entregas de atualização rodam ao mesmo tempo. Ao publicar uma versão,
+// centenas de terminais pedem o executável (~20 MB) quase juntos; sem teto isso esgota banda e
+// conexões da VPS. Quem não pega vaga recebe 503 e tenta de novo (o agente reobre em minutos).
+var updateSlots = make(chan struct{}, 6)
+
 // HandleAgentUpdate entrega a um terminal cadastrado o executável publicado para ele, em blocos.
 func (h *Handler) HandleAgentUpdate(w http.ResponseWriter, r *http.Request) {
 	identity, err := h.identify(r)
@@ -133,6 +138,13 @@ func (h *Handler) HandleAgentUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
+	select {
+	case updateSlots <- struct{}{}:
+		defer func() { <-updateSlots }()
+	default:
+		http.Error(w, `{"error":true,"message":"Muitas atualizações ao mesmo tempo. Tente de novo em instantes."}`, http.StatusServiceUnavailable)
+		return
+	}
 	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("[Update] Falha no upgrade WebSocket: %v", err)

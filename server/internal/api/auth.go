@@ -120,14 +120,17 @@ func (h *AuthHandler) HandleTenantLogin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Registra evento de login atomicamente na auditoria se houver tenant
+	// Registra evento de login na auditoria se houver tenant (login do provedor, sem tenant, fica fora
+	// da cadeia por tenant; auditá-lo é um item à parte). O erro é logado, não engolido.
 	if tenant != nil {
-		_, _ = h.auditMgr.RecordEvent(r.Context(), h.store, tenant.ID, audit.EventAuthLogin, map[string]interface{}{
+		if _, err := h.auditMgr.RecordEvent(r.Context(), h.store, tenant.ID, audit.EventAuthLogin, map[string]interface{}{
 			"user_id": user.ID.String(),
 			"email":   user.Email,
 			"role":    normRole,
 			"ip":      ip,
-		})
+		}); err != nil {
+			log.Printf("[Auditoria] Falha ao registrar login de %s: %v", user.Email, err)
+		}
 	}
 
 	resp := map[string]interface{}{
