@@ -10,15 +10,24 @@ export function ago(seconds: number): string {
   return days === 1 ? 'há 1 dia' : `há ${days} dias`;
 }
 
+/** O que o programa disse ao sair. O Windows não conta se vai desligar ou reiniciar. */
+const GOODBYES = new Map([
+  ['shutdown', 'Desligado ou reiniciando'],
+  ['suspend', 'Suspenso'],
+  ['logoff', 'Saiu do Windows'],
+  ['closed', 'Programa fechado'],
+]);
+
 /** Sem contato não é "desligado": energia, internet e travamento parecem iguais daqui. */
-export function deviceState(device: RemoteDevice): { look: 'on' | 'busy' | 'lost'; text: string } {
+export function deviceState(device: RemoteDevice): { look: 'on' | 'busy' | 'off' | 'lost'; text: string } {
+  const goodbye = GOODBYES.get(device.goodbye ?? '');
   switch (device.status) {
     case 'ONLINE':
       return { look: 'on', text: 'Ligado' };
     case 'BUSY':
       return { look: 'busy', text: `Em atendimento com ${device.attended_by}` };
     default:
-      return { look: 'lost', text: `Sem contato · ${ago(device.seconds_since_seen)}` };
+      return { look: goodbye ? 'off' : 'lost', text: `${goodbye ?? 'Sem contato'} · ${ago(device.seconds_since_seen)}` };
   }
 }
 

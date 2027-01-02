@@ -8,7 +8,7 @@ use rand_core::{OsRng, RngCore};
 use serde::Deserialize;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CoTaskMemPWSTR, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
@@ -36,6 +36,13 @@ pub enum Action {
     Allow,
     /// Cancela a permissão ou encerra o atendimento
     Close,
+    Install,
+    /// Usar sem instalar
+    UseHere,
+    /// A pessoa leu o aviso da primeira vez
+    Understood,
+    /// Retirar o VeloDesk deste computador
+    Remove,
     Support {
         text: String,
     },
@@ -83,20 +90,14 @@ impl Page {
     }
 }
 
-/// Abre a página em `window`, escondida, e avisa por `events`. O erro diz por que nem começou.
-pub fn open(window: HWND, events: Events) -> Result<()> {
+/// Abre a página em `window`, escondida, com os arquivos dela em `folder`, e avisa por `events`. O
+/// erro diz por que nem começou.
+pub fn open(window: HWND, folder: &Path, events: Events) -> Result<()> {
     type CreateEnvironment =
         unsafe extern "system" fn(bool, i32, PCWSTR, *mut c_void, *mut c_void) -> HRESULT;
 
     let runtime = runtime().ok_or_else(|| Error::from(ERROR_FILE_NOT_FOUND.to_hresult()))?;
-    let base = std::env::var_os("LOCALAPPDATA")
-        .ok_or_else(|| Error::from(ERROR_FILE_NOT_FOUND.to_hresult()))?;
-    let profile = HSTRING::from(
-        PathBuf::from(base)
-            .join("VeloDesk")
-            .join("webview")
-            .as_os_str(),
-    );
+    let profile = HSTRING::from(folder.join("webview").as_os_str());
     // Outro programa poderia ligar por aqui a depuração remota da página.
     std::env::remove_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
 
@@ -329,7 +330,7 @@ mod tests {
                 },
                 failed: || SEEN.with(|seen| seen.borrow_mut().1.push("falhou".into())),
             };
-            if let Err(e) = open(window, events) {
+            if let Err(e) = open(window, &std::env::temp_dir().join("velodesk-teste"), events) {
                 note(e.to_string());
             }
             let start = Instant::now();

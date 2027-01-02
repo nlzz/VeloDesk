@@ -1,9 +1,13 @@
 package handler
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +54,7 @@ func newWSEnv(t *testing.T) *wsEnv {
 	h := NewHandler(hub, cfg)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", h.HandleWebSocket)
+	mux.HandleFunc("/ws/agent-update", h.HandleAgentUpdate)
 	mux.HandleFunc("/api/v1/health", h.HandleHealth)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -59,11 +64,16 @@ func newWSEnv(t *testing.T) *wsEnv {
 // dial devolve a conexão ou, se o handshake foi recusado, o status HTTP.
 func (e *wsEnv) dial(authorization string) (*websocket.Conn, int) {
 	e.t.Helper()
+	return e.dialPath("/ws", authorization)
+}
+
+func (e *wsEnv) dialPath(path, authorization string) (*websocket.Conn, int) {
+	e.t.Helper()
 	header := http.Header{}
 	if authorization != "" {
 		header.Set("Authorization", authorization)
 	}
-	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(e.httpURL, "http")+"/ws", header)
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(e.httpURL, "http")+path, header)
 	if err != nil {
 		if resp == nil {
 			e.t.Fatal(err)
@@ -215,6 +225,79 @@ func TestHandshakeRejectsInvalidIdentity(t *testing.T) {
 	}
 }
 
+func TestOnlyAnEnrolledTerminalDownloadsTheUpdate(t *testing.T) {
+	e := newWSEnv(t)
+	token := "Enroll " + e.enrollmentToken(e.company.ID, time.Hour)
+	_, ack := e.register(token)
+	terminal := "Bearer " + ack.Credential
+	e.cfg.AgentBinary = filepath.Join(t.TempDir(), "velodesk-agent.exe")
+	if _, status := e.dialPath("/ws/agent-update", terminal); status != http.StatusNotFound {
+		t.Errorf("sem publicação: esperava 404, obteve %d", status)
+	}
+
+	program := bytes.Repeat([]byte("VeloDesk"), 20_000) // dois blocos cheios e um pedaço
+	manifest := strings.TrimSuffix(e.cfg.AgentBinary, ".exe") + ".json"
+	if err := errors.Join(os.WriteFile(e.cfg.AgentBinary, program, 0o600), os.WriteFile(manifest, []byte(`{"version":"1.1.1"}`), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	for name, authorization := range map[string]string{
+		"sem identidade":    "",
+		"token de cadastro": token,
+		"usuário do painel": e.userJWT(e.tenant.ID, uuid.New(), database.RoleCompanyAdmin),
+		"segredo errado":    terminal + "x",
+	} {
+		if _, status := e.dialPath("/ws/agent-update", authorization); status != http.StatusUnauthorized {
+			t.Errorf("%s: esperava 401, obteve %d", name, status)
+		}
+	}
+
+	conn, status := e.dialPath("/ws/agent-update", terminal)
+	if conn == nil {
+		t.Fatalf("o terminal foi recusado com %d", status)
+	}
+	var got []byte
+	for {
+		kind, block, err := conn.ReadMessage()
+		if websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+			break
+		}
+		if err != nil || kind != websocket.BinaryMessage || len(block) > 64*1024 {
+			t.Fatalf("bloco tipo %d com %d bytes (%v)", kind, len(block), err)
+		}
+		got = append(got, block...)
+	}
+	if !bytes.Equal(got, program) {
+		t.Errorf("chegaram %d bytes, diferentes dos %d publicados", len(got), len(program))
+	}
+}
+
+type brokenStore struct{ database.Store }
+
+func (brokenStore) GetDeviceByIDGlobal(context.Context, uuid.UUID) (*database.Device, error) {
+	return nil, errors.New("banco fora do ar")
+}
+
+func (brokenStore) GetUserByIDGlobal(context.Context, uuid.UUID) (*database.User, error) {
+	return nil, errors.New("banco fora do ar")
+}
+
+// Um 401 faz o terminal dizer que foi descadastrado: uma pane do banco não pode causá-lo.
+func TestDatabaseFailureIsNotARefusal(t *testing.T) {
+	e := newWSEnv(t)
+	_, ack := e.register("Enroll " + e.enrollmentToken(e.company.ID, time.Hour))
+	user := e.userJWT(e.tenant.ID, uuid.New(), database.RoleCompanyAdmin)
+
+	h := NewHandler(signaling.NewHub(e.cfg, brokenStore{e.store}, audit.NewManager([]byte("k"))), e.cfg)
+	server := httptest.NewServer(http.HandlerFunc(h.HandleWebSocket))
+	defer server.Close()
+	e.httpURL = server.URL
+	for name, authorization := range map[string]string{"terminal": "Bearer " + ack.Credential, "usuário": user} {
+		if _, status := e.dial(authorization); status != http.StatusServiceUnavailable {
+			t.Errorf("%s: esperava 503, obteve %d", name, status)
+		}
+	}
+}
+
 func TestUserCannotRegisterAsTerminal(t *testing.T) {
 	e := newWSEnv(t)
 	_, ack := e.register(e.userJWT(e.tenant.ID, uuid.New(), database.RoleCompanyAdmin))
@@ -290,6 +373,48 @@ func TestOnlyAuthorizedUsersReachATerminal(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTheSessionRecordSaysWhereTheTechnicianWas(t *testing.T) {
+	e := newWSEnv(t)
+	terminal, ack := e.register("Enroll " + e.enrollmentToken(uuid.Nil, time.Hour))
+	header := http.Header{}
+	header.Set("Authorization", e.userJWT(e.tenant.ID, uuid.New(), database.RoleCompanyAdmin))
+	// O primeiro endereço é escrito por quem se conecta; só o último vem do nosso proxy.
+	header.Set("X-Forwarded-For", "10.9.9.9, 203.0.113.7")
+	viewer, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(e.httpURL, "http")+"/ws", header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewer.Close()
+	if err := viewer.WriteJSON(signaling.ConnectRequestMessage{Type: signaling.TypeConnectRequest, TargetID: ack.AgentID}); err != nil {
+		t.Fatal(err)
+	}
+	var inc signaling.IncomingConnectionMessage
+	if err := terminal.ReadJSON(&inc); err != nil {
+		t.Fatal(err)
+	}
+	if err := terminal.WriteJSON(signaling.ConsentMessage{Type: signaling.TypeConsentApproved, SessionID: inc.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	var got signaling.MessageEnvelope
+	if err := viewer.ReadJSON(&got); err != nil || got.Type != signaling.TypeConnectAck {
+		t.Fatalf("a sessão não abriu: %+v, %v", got, err)
+	}
+
+	events, err := e.store.ListAuditEvents(context.Background(), e.tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.EventType == audit.EventSessionStarted {
+			if event.Details["ip"] != "203.0.113.7" {
+				t.Fatalf("endereço errado no registro do atendimento: %v", event.Details)
+			}
+			return
+		}
+	}
+	t.Fatal("o atendimento não foi registrado")
 }
 
 func TestHealth(t *testing.T) {

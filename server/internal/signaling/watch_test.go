@@ -15,6 +15,7 @@ import (
 func (st *sessionTest) watcher(user *auth.JWTClaims, company string) *Client {
 	st.Helper()
 	time.Sleep(time.Second) // o aviso do registro do terminal não é o deste painel
+	synctest.Wait()
 	panel := st.client(Identity{User: user})
 	st.send(panel, WatchMessage{Type: TypeWatch, TenantID: company})
 	st.notices(panel, "ao abrir o painel", 1)

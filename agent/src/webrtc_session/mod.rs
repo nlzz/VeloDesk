@@ -6,10 +6,12 @@ pub mod stream;
 use crate::input::InputInjector;
 use crate::protocol::signaling::{ICECandidateMessage, ICEServer};
 use datachannel::RemoteInput;
+use rtc::ice::mdns::MulticastDnsMode;
 use rtc::interceptor::{Registry, Slot};
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::configuration::interceptor_registry::register_default_interceptors;
 use rtc::peer_connection::configuration::media_engine::{MediaEngine, MIME_TYPE_H264};
+use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
 use rtc::peer_connection::sdp::RTCSessionDescription;
 use rtc::peer_connection::transport::{RTCIceCandidate, RTCIceCandidateInit, RTCIceServer};
@@ -173,10 +175,16 @@ impl WebRtcSession {
             control: Arc::clone(&control),
         });
 
+        // Procurar nomes ".local" exige multicast; numa rede que o recusa, a sessão inteira falharia.
+        let settings = SettingEngineBuilder::new()
+            .with_multicast_dns_mode(MulticastDnsMode::Disabled)
+            .build();
+
         // 3. Constrói a PeerConnection
         let pc = PeerConnectionBuilder::new()
             .with_configuration(config)
             .with_media_engine(media_engine)
+            .with_setting_engine(settings)
             .with_interceptor_registry(registry)
             .with_handler(handler)
             .with_udp_addrs(vec!["0.0.0.0:0".to_string()])
@@ -322,6 +330,23 @@ impl WebRtcSession {
 mod tests {
     use super::*;
     use rtc::peer_connection::transport::{RTCIceCandidateType, RTCIceProtocol};
+
+    #[tokio::test]
+    async fn a_session_starts_without_multicast() {
+        // Sem monitor (servidor de integração), não há o que transmitir.
+        if crate::capture::ScreenCapturer::new().is_err() {
+            return;
+        }
+        let (outbox, _sent) = mpsc::channel(32);
+        let injector = Arc::new(crate::input::DefaultInputInjector::new());
+        let mut session = WebRtcSession::new("s1", &[], injector, 30, 4_000_000, outbox)
+            .await
+            .unwrap();
+        let sdp = session.create_offer().await.unwrap();
+        session.close().await;
+        assert!(sdp.contains("m=video"), "{sdp}");
+        assert!(!sdp.contains(".local"), "{sdp}");
+    }
 
     #[test]
     fn candidates_use_the_browser_format() {

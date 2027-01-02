@@ -27,14 +27,13 @@ const (
 // Client representa uma conexão WebSocket ativa (Host ou Viewer)
 type Client struct {
 	Identity
-	Hub     *Hub
-	Conn    *websocket.Conn
-	Send    chan []byte
-	ID      string
-	Role    ClientRole
-	Version string
-	mu      sync.RWMutex
-	closed  bool
+	Hub    *Hub
+	Conn   *websocket.Conn
+	Send   chan []byte
+	ID     string
+	Role   ClientRole
+	mu     sync.RWMutex
+	closed bool
 }
 
 func NewClient(hub *Hub, conn *websocket.Conn, identity Identity) *Client {

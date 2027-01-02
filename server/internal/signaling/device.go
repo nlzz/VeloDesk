@@ -19,16 +19,18 @@ import (
 	"velodesk-server/internal/database"
 )
 
-// Identity é quem abriu a conexão, definido no handshake. Só um dos campos é preenchido.
+// Identity é quem abriu a conexão, definido no handshake: terminal, cadastro ou usuário.
 type Identity struct {
 	Device     *database.Device       // terminal já cadastrado
 	Enrollment *auth.EnrollmentClaims // terminal que ainda vai se cadastrar
 	User       *auth.JWTClaims        // usuário do painel
+	IP         string                 // de onde o usuário se conectou
 }
 
 const storeTimeout = 10 * time.Second
 
-var errDeviceCredential = errors.New("credencial de terminal inválida")
+// Como no login, auth.ErrInvalidToken é recusa; qualquer outro erro é falha do servidor.
+var errDeviceCredential = fmt.Errorf("credencial de terminal: %w", auth.ErrInvalidToken)
 
 // enrollRefusal é o único erro de cadastro cujo texto pode chegar ao terminal.
 type enrollRefusal string
@@ -43,6 +45,9 @@ func (h *Hub) AuthenticateDevice(ctx context.Context, credential string) (*datab
 		return nil, errDeviceCredential
 	}
 	device, err := h.store.GetDeviceByIDGlobal(ctx, deviceID)
+	if errors.Is(err, database.ErrNotFound) {
+		return nil, errDeviceCredential
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -169,6 +174,7 @@ func (h *Hub) deviceForProvider(ctx context.Context, user *auth.JWTClaims, agent
 		if _, err := h.auditMgr.RecordEvent(ctx, h.store, device.TenantID, audit.EventBreakGlassAccess, map[string]interface{}{
 			"grant_id":         grant.ID.String(),
 			"provider_user_id": user.UserID.String(),
+			"role":             user.Role,
 			"scope":            grant.Scope,
 			"agent_id":         agentID,
 		}); err != nil {
@@ -179,13 +185,21 @@ func (h *Hub) deviceForProvider(ctx context.Context, user *auth.JWTClaims, agent
 	return nil, database.ErrNotFound
 }
 
-// touch atualiza nome e última presença do terminal; falhar aqui não derruba a conexão.
+// touch grava a última presença do terminal e o que ele disse de si; falhar aqui não derruba a conexão.
 func (h *Hub) touch(c *Client) {
 	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
 	defer cancel()
-	if err := h.store.TouchDevice(ctx, c.Device.TenantID, c.Device.ID, c.Device.Hostname); err != nil {
+	if err := h.store.TouchDevice(ctx, c.Device); err != nil {
 		log.Printf("[Signaling] Falha ao atualizar presença do terminal %s: %v", c.Device.ID, err)
 	}
+}
+
+// cleanVersion só deixa passar números e pontos: o texto vem do terminal e aparece no painel.
+func cleanVersion(version string) string {
+	if len(version) > 32 || strings.Trim(version, "0123456789.") != "" {
+		return ""
+	}
+	return version
 }
 
 func hashSecret(secret string) string {

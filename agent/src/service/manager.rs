@@ -1,297 +1,163 @@
-//! Gerenciador de Instalação, Remoção e Controle do Windows Service (SCM).
-//!
-//! Permite a instalação do agente como serviço no boot do sistema (`AutoStart`),
-//! operando sob a conta `NT AUTHORITY\SYSTEM` na Session 0, além de iniciar,
-//! parar e consultar o status do serviço via CLI.
+//! O serviço no Windows: criar, apontar para outra versão, iniciar, parar e apagar.
 
-#[cfg(windows)]
-use std::env;
-#[cfg(windows)]
-use std::ffi::OsString;
-#[cfg(windows)]
-use std::thread::sleep;
-#[cfg(windows)]
+use anyhow::bail;
+use std::path::Path;
 use std::time::{Duration, Instant};
-
-#[cfg(windows)]
-use windows_service::{
-    service::{
-        ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceStartType, ServiceState,
-        ServiceType,
-    },
-    service_manager::{ServiceManager, ServiceManagerAccess},
+use windows::core::Owned;
+use windows::Win32::Foundation::{
+    ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, WIN32_ERROR,
 };
+use windows::Win32::System::Services::{
+    QueryServiceStatusEx, SC_HANDLE, SC_STATUS_PROCESS_INFO, SERVICE_STATUS_PROCESS,
+};
+use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+use windows_service::service::{Service as Handle, *};
+use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+use windows_service::Error;
 
-/// Identificador único do serviço no Windows Service Control Manager
 pub const SERVICE_NAME: &str = "VeloDeskAgent";
-/// Nome amigável de exibição do serviço
-pub const SERVICE_DISPLAY_NAME: &str = "VeloDesk Remote Access Service";
-/// Descrição oficial exibida no console de serviços do Windows (services.msc)
-pub const SERVICE_DESCRIPTION: &str =
-    "Serviço de Acesso e Suporte Remoto VeloDesk de Alta Performance com suporte a UAC e Desktop Seguro.";
+/// Quanto esperar o serviço iniciar ou parar
+const PATIENCE: Duration = Duration::from_secs(10);
+/// Se o serviço cair, o Windows o abre de novo depois disto
+const RESTART_AFTER: Duration = Duration::from_secs(5);
 
-/// Instala o executável atual como um Windows Service com inicialização automática (`AutoStart`)
-#[cfg(windows)]
-pub fn install_service() -> anyhow::Result<()> {
-    log::info!(
-        "[ServiceManager] Instalando '{}' no Windows SCM...",
-        SERVICE_NAME
-    );
+/// O VeloDesk está instalado neste computador. Qualquer conta pode perguntar.
+pub fn installed() -> bool {
+    matches!(open(ServiceAccess::QUERY_STATUS), Ok(Some(_)))
+}
 
-    let manager_access = ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE;
-    let service_manager =
-        ServiceManager::local_computer(None::<&str>, manager_access).map_err(|e| {
-            anyhow::anyhow!("Falha ao conectar ao SCM (requer privilégios de Administrador): {e}")
-        })?;
+fn open(access: ServiceAccess) -> anyhow::Result<Option<Handle>> {
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+    match manager.open_service(SERVICE_NAME, access) {
+        Ok(service) => Ok(Some(service)),
+        Err(Error::Winapi(e)) if is(&e, ERROR_SERVICE_DOES_NOT_EXIST) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
 
-    let exe_path = env::current_exe().map_err(|e| {
-        anyhow::anyhow!("Não foi possível obter o caminho do binário do agente: {e}")
-    })?;
+fn is(error: &std::io::Error, code: WIN32_ERROR) -> bool {
+    error.raw_os_error() == Some(code.0 as i32)
+}
 
-    let service_info = ServiceInfo {
-        name: OsString::from(SERVICE_NAME),
-        display_name: OsString::from(SERVICE_DISPLAY_NAME),
+fn info(exe: &Path) -> ServiceInfo {
+    ServiceInfo {
+        name: SERVICE_NAME.into(),
+        display_name: "VeloDesk".into(),
         service_type: ServiceType::OWN_PROCESS,
         start_type: ServiceStartType::AutoStart,
         error_control: ServiceErrorControl::Normal,
-        executable_path: exe_path,
-        launch_arguments: vec![OsString::from("--service")],
+        executable_path: exe.into(),
+        launch_arguments: vec!["--service".into()],
         dependencies: vec![],
-        account_name: None, // None = NT AUTHORITY\SYSTEM (LocalSystem)
+        account_name: None, // conta do sistema
         account_password: None,
-    };
-
-    let service = service_manager
-        .create_service(&service_info, ServiceAccess::CHANGE_CONFIG)
-        .map_err(|e| anyhow::anyhow!("Falha ao criar o serviço no SCM: {e}"))?;
-
-    service
-        .set_description(SERVICE_DESCRIPTION)
-        .map_err(|e| anyhow::anyhow!("Falha ao definir descrição do serviço: {e}"))?;
-
-    // Garante que o arquivo de configuração em %ProgramData%\VeloDesk\service.json exista
-    let cfg_path = super::unattended::get_default_config_path();
-    if !cfg_path.exists() {
-        let default_cfg = super::unattended::ServiceConfig::default();
-        let _ = super::unattended::save_service_config(&default_cfg, None);
-        log::info!(
-            "[ServiceManager] Configuração padrão criada em: {}",
-            cfg_path.display()
-        );
     }
-
-    log::info!(
-        "[ServiceManager] Serviço '{}' instalado com sucesso! Tipo: AutoStart, Conta: NT AUTHORITY\\SYSTEM",
-        SERVICE_NAME
-    );
-    Ok(())
 }
 
-/// Remove o serviço do Windows Service Control Manager
-#[cfg(windows)]
-pub fn uninstall_service() -> anyhow::Result<()> {
-    log::info!(
-        "[ServiceManager] Desinstalando '{}' do Windows SCM...",
-        SERVICE_NAME
-    );
+/// O serviço instalado, aberto por um administrador
+pub struct Service(Handle);
 
-    let manager_access = ServiceManagerAccess::CONNECT;
-    let service_manager = ServiceManager::local_computer(None::<&str>, manager_access)
-        .map_err(|e| anyhow::anyhow!("Falha ao conectar ao SCM: {e}"))?;
+impl Service {
+    /// `None` se não está instalado
+    pub fn open() -> anyhow::Result<Option<Self>> {
+        Ok(open(ServiceAccess::ALL_ACCESS)?.map(Self))
+    }
 
-    let service_access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE;
-    let service = service_manager
-        .open_service(SERVICE_NAME, service_access)
-        .map_err(|e| {
-            anyhow::anyhow!(
-                "Serviço '{}' não está instalado ou erro ao abrir: {e}",
-                SERVICE_NAME
-            )
+    /// Cria o serviço, parado, para abrir com o Windows
+    pub fn create(exe: &Path) -> anyhow::Result<Self> {
+        let access = ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE;
+        let manager = ServiceManager::local_computer(None::<&str>, access)?;
+        let service = manager.create_service(&info(exe), ServiceAccess::ALL_ACCESS)?;
+        service.set_description("Suporte remoto com a permissão de quem usa o computador.")?;
+        let restart = ServiceAction {
+            action_type: ServiceActionType::Restart,
+            delay: RESTART_AFTER,
+        };
+        service.update_failure_actions(ServiceFailureActions {
+            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(3600)),
+            reboot_msg: None,
+            command: None,
+            actions: Some(vec![restart; 3]),
         })?;
+        Ok(Self(service))
+    }
 
-    // Tenta parar antes de excluir
-    if let Ok(status) = service.query_status() {
-        if status.current_state != ServiceState::Stopped {
-            log::info!("[ServiceManager] Parando serviço antes da desinstalação...");
-            let _ = service.stop();
+    /// Passa a abrir `exe`; vale a partir do próximo início
+    pub fn point_at(&self, exe: &Path) -> anyhow::Result<()> {
+        Ok(self.0.change_config(&info(exe))?)
+    }
+
+    /// Inicia e só volta com o serviço em execução
+    pub fn start(&self) -> anyhow::Result<()> {
+        match self.0.start::<&str>(&[]) {
+            Err(Error::Winapi(e)) if is(&e, ERROR_SERVICE_ALREADY_RUNNING) => {}
+            started => started?,
         }
+        if !self.reaches(ServiceState::Running)? {
+            bail!("o serviço não ficou em execução");
+        }
+        Ok(())
     }
 
-    service
-        .delete()
-        .map_err(|e| anyhow::anyhow!("Falha ao solicitar exclusão do serviço: {e}"))?;
-
-    log::info!(
-        "[ServiceManager] Serviço '{}' desinstalado com sucesso.",
-        SERVICE_NAME
-    );
-    Ok(())
-}
-
-/// Inicia o serviço através do Service Control Manager
-#[cfg(windows)]
-pub fn start_service() -> anyhow::Result<()> {
-    log::info!("[ServiceManager] Iniciando serviço '{}'...", SERVICE_NAME);
-
-    let manager_access = ServiceManagerAccess::CONNECT;
-    let service_manager = ServiceManager::local_computer(None::<&str>, manager_access)
-        .map_err(|e| anyhow::anyhow!("Falha ao conectar ao SCM: {e}"))?;
-
-    let service = service_manager
-        .open_service(
-            SERVICE_NAME,
-            ServiceAccess::START | ServiceAccess::QUERY_STATUS,
-        )
-        .map_err(|e| anyhow::anyhow!("Falha ao abrir serviço: {e}"))?;
-
-    let status = service
-        .query_status()
-        .map_err(|e| anyhow::anyhow!("Falha ao consultar status: {e}"))?;
-
-    if status.current_state == ServiceState::Running {
-        log::info!(
-            "[ServiceManager] O serviço '{}' já está em execução.",
-            SERVICE_NAME
-        );
-        return Ok(());
-    }
-
-    service
-        .start(&[OsString::from("--service")])
-        .map_err(|e| anyhow::anyhow!("Falha ao iniciar o serviço: {e}"))?;
-
-    // Aguarda transição para Running (até 10 segundos)
-    let start_time = Instant::now();
-    while start_time.elapsed() < Duration::from_secs(10) {
-        if let Ok(st) = service.query_status() {
-            if st.current_state == ServiceState::Running {
-                log::info!(
-                    "[ServiceManager] Serviço '{}' iniciado e em execução!",
-                    SERVICE_NAME
-                );
-                return Ok(());
+    /// Para e só volta com o serviço parado. Se ele não obedecer, encerra o processo dele.
+    pub fn stop(&self) -> anyhow::Result<()> {
+        if let Err(e) = self.0.stop() {
+            log::info!("[Serviço] Pedido de parada: {e}");
+        }
+        if self.reaches(ServiceState::Stopped)? {
+            return Ok(());
+        }
+        let id = process_id(&self.0)?;
+        if id != 0 {
+            log::warn!("[Serviço] Não parou a tempo; encerrando o processo dele");
+            // SAFETY: o número acabou de vir do Windows, com o processo do serviço ainda aberto.
+            unsafe {
+                let process = Owned::new(OpenProcess(PROCESS_TERMINATE, false, id)?);
+                TerminateProcess(*process, 1)?;
             }
         }
-        sleep(Duration::from_millis(500));
-    }
-
-    log::warn!("[ServiceManager] Serviço iniciado, mas ainda não atingiu estado Running.");
-    Ok(())
-}
-
-/// Para o serviço através do Service Control Manager
-#[cfg(windows)]
-pub fn stop_service() -> anyhow::Result<()> {
-    log::info!("[ServiceManager] Parando serviço '{}'...", SERVICE_NAME);
-
-    let manager_access = ServiceManagerAccess::CONNECT;
-    let service_manager = ServiceManager::local_computer(None::<&str>, manager_access)
-        .map_err(|e| anyhow::anyhow!("Falha ao conectar ao SCM: {e}"))?;
-
-    let service = service_manager
-        .open_service(
-            SERVICE_NAME,
-            ServiceAccess::STOP | ServiceAccess::QUERY_STATUS,
-        )
-        .map_err(|e| anyhow::anyhow!("Falha ao abrir serviço: {e}"))?;
-
-    let status = service
-        .query_status()
-        .map_err(|e| anyhow::anyhow!("Falha ao consultar status: {e}"))?;
-
-    if status.current_state == ServiceState::Stopped {
-        log::info!(
-            "[ServiceManager] O serviço '{}' já está parado.",
-            SERVICE_NAME
-        );
-        return Ok(());
-    }
-
-    service
-        .stop()
-        .map_err(|e| anyhow::anyhow!("Falha ao enviar sinal de parada ao serviço: {e}"))?;
-
-    // Aguarda transição para Stopped (até 10 segundos)
-    let start_time = Instant::now();
-    while start_time.elapsed() < Duration::from_secs(10) {
-        if let Ok(st) = service.query_status() {
-            if st.current_state == ServiceState::Stopped {
-                log::info!(
-                    "[ServiceManager] Serviço '{}' parado com sucesso.",
-                    SERVICE_NAME
-                );
-                return Ok(());
-            }
+        if !self.reaches(ServiceState::Stopped)? {
+            bail!("o serviço não parou");
         }
-        sleep(Duration::from_millis(500));
+        Ok(())
     }
 
-    log::warn!("[ServiceManager] Sinal de parada enviado, aguardando finalização completa.");
-    Ok(())
+    /// Ele some quando parar e quando ninguém mais o tiver aberto
+    pub fn delete(&self) -> anyhow::Result<()> {
+        Ok(self.0.delete()?)
+    }
+
+    fn reaches(&self, state: ServiceState) -> anyhow::Result<bool> {
+        let start = Instant::now();
+        loop {
+            let now = self.0.query_status()?.current_state;
+            if now == state {
+                return Ok(true);
+            }
+            // Parado logo depois de iniciar: ele caiu, e esperar não adianta.
+            let fell = state == ServiceState::Running && now == ServiceState::Stopped;
+            if fell || start.elapsed() > PATIENCE {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
 }
 
-/// Consulta e formata o status atual do serviço
-#[cfg(windows)]
-pub fn status_service() -> anyhow::Result<String> {
-    let manager_access = ServiceManagerAccess::CONNECT;
-    let service_manager = ServiceManager::local_computer(None::<&str>, manager_access)
-        .map_err(|e| anyhow::anyhow!("Falha ao conectar ao SCM: {e}"))?;
-
-    let service = service_manager
-        .open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS)
-        .map_err(|e| {
-            anyhow::anyhow!(
-                "Serviço '{}' não está instalado ou inacessível: {e}",
-                SERVICE_NAME
-            )
-        })?;
-
-    let status = service
-        .query_status()
-        .map_err(|e| anyhow::anyhow!("Falha ao consultar status: {e}"))?;
-
-    let state_str = match status.current_state {
-        ServiceState::Running => "EM EXECUÇÃO (Running)",
-        ServiceState::Stopped => "PARADO (Stopped)",
-        ServiceState::StartPending => "INICIANDO (StartPending)",
-        ServiceState::StopPending => "PARANDO (StopPending)",
-        ServiceState::ContinuePending => "CONTINUANDO (ContinuePending)",
-        ServiceState::PausePending => "PAUSANDO (PausePending)",
-        ServiceState::Paused => "PAUSADO (Paused)",
-    };
-
-    let summary = format!(
-        "Serviço: {}\nNome de Exibição: {}\nEstado Atual: {}\nPID: {:?}",
-        SERVICE_NAME, SERVICE_DISPLAY_NAME, state_str, status.process_id
-    );
-
-    Ok(summary)
-}
-
-// Fallbacks para compilação cruzada em plataformas não-Windows
-#[cfg(not(windows))]
-pub fn install_service() -> anyhow::Result<()> {
-    anyhow::bail!("Instalação de serviço suportada apenas em Windows");
-}
-
-#[cfg(not(windows))]
-pub fn uninstall_service() -> anyhow::Result<()> {
-    anyhow::bail!("Desinstalação de serviço suportada apenas em Windows");
-}
-
-#[cfg(not(windows))]
-pub fn start_service() -> anyhow::Result<()> {
-    anyhow::bail!("Início de serviço suportado apenas em Windows");
-}
-
-#[cfg(not(windows))]
-pub fn stop_service() -> anyhow::Result<()> {
-    anyhow::bail!("Parada de serviço suportada apenas em Windows");
-}
-
-#[cfg(not(windows))]
-pub fn status_service() -> anyhow::Result<String> {
-    Ok("Mock Service Status (Non-Windows)".to_string())
+/// Número do processo do serviço, ou zero. A biblioteca só o informa em execução, e quem precisa ser
+/// encerrado é justamente o que travou ao iniciar ou ao parar.
+fn process_id(service: &Handle) -> anyhow::Result<u32> {
+    let mut status = SERVICE_STATUS_PROCESS::default();
+    // SAFETY: a fatia cobre só a estrutura local e vive durante a chamada.
+    unsafe {
+        let bytes = std::slice::from_raw_parts_mut(
+            (&raw mut status).cast(),
+            size_of::<SERVICE_STATUS_PROCESS>(),
+        );
+        let handle = SC_HANDLE(service.raw_handle());
+        QueryServiceStatusEx(handle, SC_STATUS_PROCESS_INFO, Some(bytes), &mut 0)?;
+    }
+    Ok(status.dwProcessId)
 }
 
 #[cfg(test)]
@@ -299,9 +165,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_service_metadata_constants() {
-        assert_eq!(SERVICE_NAME, "VeloDeskAgent");
-        assert!(SERVICE_DISPLAY_NAME.contains("VeloDesk"));
-        assert!(SERVICE_DESCRIPTION.contains("UAC"));
+    fn the_process_of_a_service_is_known() {
+        // O registro de eventos está sempre em execução, e qualquer conta pode perguntar.
+        let manager =
+            ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).unwrap();
+        let events = manager
+            .open_service("EventLog", ServiceAccess::QUERY_STATUS)
+            .unwrap();
+        let known = events.query_status().unwrap().process_id;
+        assert_eq!(Some(process_id(&events).unwrap()), known);
     }
 }

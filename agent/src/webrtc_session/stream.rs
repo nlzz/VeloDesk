@@ -69,7 +69,11 @@ impl VideoStreamer {
 
     fn open(&self) -> windows::core::Result<(ScreenCapturer, MftEncoder)> {
         let mut capturer = ScreenCapturer::new()?;
-        capturer.capture(1000)?;
+        for _ in 0..20 {
+            if capturer.capture(100)? {
+                break;
+            }
+        }
         let frame = capturer.frame();
         let encoder = MftEncoder::new(frame.width, frame.height, self.fps, self.bitrate)?;
         Ok((capturer, encoder))

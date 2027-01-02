@@ -1,9 +1,18 @@
 //! Moldura em volta da tela e aviso no topo, visíveis durante todo o atendimento.
+//!
+//! Na tela normal, quem mostra é a janela da pessoa. Na tela segura (pergunta do Windows e senha)
+//! ela não entra, e quem mostra é o motor: [`guard_secure_screen`].
 
-use super::window::{control, end_access, scaled, NAVY};
-use std::cell::Cell;
-use windows::core::{w, Result};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use super::view::View;
+use super::window::{control, scaled, NAVY};
+use super::ConsentGate;
+use crate::service::desktop;
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use windows::core::{w, Result, HSTRING};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -17,17 +26,76 @@ const WIDTH: i32 = 560;
 const HEIGHT: i32 = 36;
 const END_ID: usize = 1;
 
+/// O aviso está à vista na tela segura, com o botão de encerrar ao alcance
+static ON_SECURE_SCREEN: AtomicBool = AtomicBool::new(false);
+
+pub fn on_secure_screen() -> bool {
+    ON_SECURE_SCREEN.load(SeqCst)
+}
+
+/// Mostra o aviso também na tela segura, enquanto houver atendimento. Sem a conta do sistema o
+/// Windows não deixa entrar nela, e isto não faz nada.
+pub fn guard_secure_screen(gate: Arc<ConsentGate>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let active = !View::of(&gate, Instant::now()).notice().is_empty();
+        if active && matches!(desktop::follow_input(), Ok(false)) {
+            // Uma thread que já teve janelas não troca de tela: cada vez usa uma nova.
+            let gate = Arc::clone(&gate);
+            let shown = std::thread::spawn(move || show_on_secure_screen(&gate)).join();
+            ON_SECURE_SCREEN.store(false, SeqCst);
+            if let Ok(Err(e)) = shown {
+                log::error!("[Motor] Sem aviso na tela segura, nem mouse e teclado nela: {e}");
+            }
+        }
+    });
+}
+
+fn show_on_secure_screen(gate: &Arc<ConsentGate>) -> Result<()> {
+    if desktop::follow_input()? {
+        return Ok(());
+    }
+    let ending = Arc::clone(gate);
+    let banner = Banner::create(move || ending.close())?;
+    while desktop::still_here() {
+        let notice = View::of(gate, Instant::now()).notice();
+        if notice.is_empty() {
+            break;
+        }
+        banner.update(&notice);
+        ON_SECURE_SCREEN.store(banner.reachable(), SeqCst);
+        // SAFETY: mensagens desta thread.
+        unsafe {
+            MsgWaitForMultipleObjects(None, false, 100, QS_ALLINPUT);
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+    Ok(())
+}
+
+thread_local! {
+    /// O que fazer quando a pessoa clica em "Encerrar acesso"
+    static END: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
 /// As duas janelas nascem escondidas. Use na thread que as criou.
 pub struct Banner {
     frame: HWND,
     bar: HWND,
-    /// Onde a janela do cliente escreve quem está acessando
-    pub text: HWND,
+    text: HWND,
+    end: HWND,
+    shown: RefCell<String>,
     screen: Cell<(i32, i32)>,
 }
 
 impl Banner {
-    pub fn create() -> Result<Self> {
+    /// `end` é chamado quando a pessoa encerra o atendimento pelo aviso
+    pub fn create(end: impl Fn() + 'static) -> Result<Self> {
+        END.replace(Some(Box::new(end)));
         // SAFETY: chamadas Win32 na thread que cria e possui as janelas.
         unsafe {
             let class = WNDCLASSW {
@@ -60,18 +128,35 @@ impl Banner {
                 frame,
                 bar,
                 text,
+                end,
+                shown: RefCell::default(),
                 screen: Cell::default(),
             })
         }
     }
 
-    /// Mostra ou esconde. Repita durante o atendimento: outro programa pode ter coberto ou
-    /// escondido as janelas, ou a resolução pode ter mudado.
+    /// O botão de encerrar está à vista: nada cobre o meio dele
+    fn reachable(&self) -> bool {
+        let mut area = RECT::default();
+        // SAFETY: consultas sobre uma janela desta thread.
+        unsafe {
+            let found = GetWindowRect(self.end, &mut area).is_ok();
+            let (x, y) = ((area.left + area.right) / 2, (area.top + area.bottom) / 2);
+            found && WindowFromPoint(POINT { x, y }) == self.end
+        }
+    }
+
+    /// Mostra o aviso com esse texto, ou esconde se ele for vazio. Repita durante o atendimento:
+    /// outro programa pode ter coberto ou escondido as janelas, ou a resolução pode ter mudado.
     // shortcut: só o monitor principal, o único transmitido; acompanhar a captura quando ela mudar.
-    pub fn update(&self, active: bool) {
+    pub fn update(&self, notice: &str) {
         // SAFETY: janelas desta thread; a região passa a pertencer à moldura.
         unsafe {
-            if !active {
+            if *self.shown.borrow() != notice {
+                let _ = SetWindowTextW(self.text, &HSTRING::from(notice));
+                self.shown.replace(notice.into());
+            }
+            if notice.is_empty() {
                 for window in [self.frame, self.bar] {
                     let _ = ShowWindow(window, SW_HIDE);
                 }
@@ -104,7 +189,12 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_COMMAND if wparam.0 == END_ID => end_access(), // BN_CLICKED é 0 na palavra alta
+        // BN_CLICKED é 0 na palavra alta
+        WM_COMMAND if wparam.0 == END_ID => END.with_borrow(|end| {
+            if let Some(end) = end {
+                end();
+            }
+        }),
         WM_CLOSE => {} // o aviso só some com o fim do atendimento
         WM_CTLCOLORSTATIC => {
             let dc = HDC(wparam.0 as *mut _);
@@ -146,23 +236,27 @@ mod tests {
 
     #[test]
     fn they_stay_on_top_during_the_session_and_only_then() {
-        let banner = Banner::create().unwrap();
+        let ended = std::rc::Rc::new(Cell::new(false));
+        let clicked = std::rc::Rc::clone(&ended);
+        let banner = Banner::create(move || clicked.set(true)).unwrap();
         let windows = [banner.frame, banner.bar];
         // SAFETY: janelas desta thread.
         let visible = || windows.map(|w| unsafe { IsWindowVisible(w).as_bool() });
         assert_eq!(visible(), [false, false]);
 
-        banner.update(true);
+        banner.update("Ana");
         assert_eq!(visible(), [true, true]);
         // SAFETY: janelas e região desta thread.
         unsafe {
+            SendMessageW(banner.end, BM_CLICK, None, None);
+            assert!(ended.get(), "o botão do aviso encerra");
             for window in windows {
                 // Outro programa não consegue fechar nem esconder o aviso.
                 SendMessageW(window, WM_CLOSE, None, None);
                 let _ = ShowWindow(window, SW_HIDE);
                 let _ = SetWindowPos(window, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOSIZE);
             }
-            banner.update(true);
+            banner.update("Ana");
             assert_eq!(visible(), [true, true]);
             for window in windows {
                 let style = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
@@ -181,8 +275,9 @@ mod tests {
             assert!(!PtInRegion(region, width / 2, height / 2).as_bool());
         }
 
-        banner.update(false);
+        banner.update("");
         assert_eq!(visible(), [false, false]);
+        assert!(!banner.reachable());
     }
 
     #[test]
@@ -191,8 +286,8 @@ mod tests {
         let Ok(mut capturer) = ScreenCapturer::new() else {
             return;
         };
-        let banner = Banner::create().unwrap();
-        banner.update(true);
+        let banner = Banner::create(|| {}).unwrap();
+        banner.update("Ana");
         for _ in 0..10 {
             let mut msg = MSG::default();
             // SAFETY: mensagens desta thread.
@@ -212,6 +307,6 @@ mod tests {
             "moldura em {seen} de {} linhas",
             height / 2
         );
-        banner.update(false);
+        banner.update("");
     }
 }

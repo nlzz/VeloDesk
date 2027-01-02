@@ -368,17 +368,17 @@ func (s *MemoryStore) CreateDevice(ctx context.Context, device *Device) error {
 	return nil
 }
 
-func (s *MemoryStore) TouchDevice(ctx context.Context, tenantID, deviceID uuid.UUID, hostname string) error {
+func (s *MemoryStore) TouchDevice(ctx context.Context, device *Device) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	d, ok := s.devices[deviceID]
-	if !ok || d.TenantID != tenantID {
+	d, ok := s.devices[device.ID]
+	if !ok || d.TenantID != device.TenantID {
 		return ErrNotFound
 	}
-	d.Hostname = hostname
+	d.Hostname, d.AgentVersion, d.Goodbye = device.Hostname, device.AgentVersion, device.Goodbye
 	d.LastSeen = time.Now().UTC()
-	s.devices[deviceID] = d
+	s.devices[device.ID] = d
 	return nil
 }
 

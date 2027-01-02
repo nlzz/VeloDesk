@@ -3,9 +3,13 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"velodesk-server/internal/auth"
@@ -41,6 +45,9 @@ func (h *Handler) identify(r *http.Request) (signaling.Identity, error) {
 		scheme, credential, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 		if scheme == "Enroll" {
 			claims, err := auth.ValidateEnrollmentToken(h.cfg.JWTSecret, credential)
+			if err != nil {
+				err = fmt.Errorf("%w: %v", auth.ErrInvalidToken, err)
+			}
 			return signaling.Identity{Enrollment: claims}, err
 		}
 		if scheme == "Bearer" {
@@ -63,17 +70,27 @@ func (h *Handler) identify(r *http.Request) (signaling.Identity, error) {
 	}
 	claims, err := h.hub.AuthenticateUser(r.Context(), tokenStr)
 	if err == nil && claims.MustChangePassword {
-		err = errors.New("a senha provisória ainda não foi trocada")
+		err = fmt.Errorf("%w: a senha provisória ainda não foi trocada", auth.ErrInvalidToken)
 	}
-	return signaling.Identity{User: claims}, err
+	return signaling.Identity{User: claims, IP: auth.ClientIP(r)}, err
+}
+
+// refuse responde 401 só a quem não tem identidade válida: com ele, o terminal se dá por descadastrado,
+// e uma pane do servidor não pode dizer isso.
+func refuse(w http.ResponseWriter, r *http.Request, err error) {
+	log.Printf("[Signaling] Conexão recusada de %s: %v", r.RemoteAddr, err)
+	if errors.Is(err, auth.ErrInvalidToken) {
+		http.Error(w, `{"error":true,"message":"Identidade inválida ou expirada"}`, http.StatusUnauthorized)
+		return
+	}
+	http.Error(w, `{"error":true,"message":"Servidor indisponível. Tente de novo."}`, http.StatusServiceUnavailable)
 }
 
 // HandleWebSocket processa o upgrade para a sinalização. Sem identidade válida não há upgrade.
 func (h *Handler) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	identity, err := h.identify(r)
 	if err != nil {
-		log.Printf("[Signaling] Conexão recusada de %s: %v", r.RemoteAddr, err)
-		http.Error(w, `{"error":true,"message":"Identidade inválida ou expirada"}`, http.StatusUnauthorized)
+		refuse(w, r, err)
 		return
 	}
 
@@ -93,6 +110,66 @@ func (h *Handler) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	client := signaling.NewClient(h.hub, conn, identity)
 	go client.WritePump()
 	client.ReadPump()
+}
+
+// updateSlots limita quantas entregas de atualização rodam ao mesmo tempo. Ao publicar uma versão,
+// centenas de terminais pedem o executável (~20 MB) quase juntos; sem teto isso esgota banda e
+// conexões da VPS. Quem não pega vaga recebe 503 e tenta de novo (o agente reobre em minutos).
+var updateSlots = make(chan struct{}, 6)
+
+// HandleAgentUpdate entrega a um terminal cadastrado o executável publicado para ele, em blocos.
+func (h *Handler) HandleAgentUpdate(w http.ResponseWriter, r *http.Request) {
+	identity, err := h.identify(r)
+	if err == nil && identity.Device == nil {
+		err = fmt.Errorf("%w: só um terminal cadastrado baixa a atualização", auth.ErrInvalidToken)
+	}
+	if err != nil {
+		refuse(w, r, err)
+		return
+	}
+	release, path := h.hub.ReleaseFor(identity.Device.AgentID)
+	if release == nil {
+		http.Error(w, `{"error":true,"message":"Nenhuma versão publicada"}`, http.StatusNotFound)
+		return
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		refuse(w, r, err)
+		return
+	}
+	defer file.Close()
+	select {
+	case updateSlots <- struct{}{}:
+		defer func() { <-updateSlots }()
+	default:
+		http.Error(w, `{"error":true,"message":"Muitas atualizações ao mesmo tempo. Tente de novo em instantes."}`, http.StatusServiceUnavailable)
+		return
+	}
+	conn, err := h.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		log.Printf("[Update] Falha no upgrade WebSocket: %v", err)
+		return
+	}
+	defer conn.Close()
+
+	block := make([]byte, 64*1024)
+	for {
+		n, err := file.Read(block)
+		if err != nil && err != io.EOF {
+			log.Printf("[Update] Falha ao ler a versão %s: %v", release.Version, err)
+			return // sem o fechamento normal, o agente descarta o que recebeu
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		if n == 0 {
+			_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
+			log.Printf("[Update] Versão %s entregue ao terminal %s", release.Version, identity.Device.AgentID)
+			return
+		}
+		if err := conn.WriteMessage(websocket.BinaryMessage, block[:n]); err != nil {
+			log.Printf("[Update] Entrega ao terminal %s interrompida: %v", identity.Device.AgentID, err)
+			return
+		}
+	}
 }
 
 // HandleHealth retorna o status de integridade do servidor e contadores de conexão

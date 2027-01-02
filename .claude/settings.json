@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__plugin_microsoft-docs_microsoft-learn__microsoft_docs_search",
+      "Bash(go vet ./...)",
+      "mcp__plugin_microsoft-docs_microsoft-learn__microsoft_docs_fetch",
+      "Bash(npx tsc --noEmit)",
+      "Bash(gofmt -l .)",
+      "Bash(cargo fmt --check)",
+      "Bash(tasklist)",
+      "Bash(gofmt -l internal)",
+      "Bash(gofmt -l internal cmd)",
+      "Bash(go version)",
+      "mcp__Claude_Browser__read_page",
+      "mcp__Claude_Browser__find",
+      "Bash(rustc --version)",
+      "Bash(rustc -vV)",
+      "Bash(npm audit)",
+      "mcp__Claude_Browser__read_console_messages"
+    ]
+  }
+}

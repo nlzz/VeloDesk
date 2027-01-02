@@ -1,6 +1,8 @@
 //! Injetor de eventos de mouse e teclado via Win32 `SendInput`.
 
+use crate::privacy::banner;
 use crate::protocol::input::InputMessage;
+use crate::service::desktop;
 use thiserror::Error;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
@@ -14,6 +16,14 @@ pub enum InjectError {
     #[error("Botão de mouse inválido: {0}")]
     InvalidMouseButton(u8),
 }
+
+/// Na pergunta do Windows e na tela da senha, mouse e teclado só valem com o aviso à vista
+fn may_type(default_screen: bool, banner_visible: bool) -> bool {
+    default_screen || banner_visible
+}
+
+/// Liga quando o envio começa a ser retido, para o aviso em log sair uma vez por período, não por evento
+static INPUT_RETAINED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Contrato para injeção de eventos de entrada no sistema operacional
 pub trait InputInjector: Send + Sync {
@@ -70,6 +80,28 @@ impl DefaultInputInjector {
 
 impl InputInjector for DefaultInputInjector {
     fn inject(&self, msg: &InputMessage) -> Result<(), InjectError> {
+        // Na dúvida (erro ao ler a tela em uso), trata como tela segura: só digita com o aviso à
+        // vista. Antes era `unwrap_or(true)`, que liberava o envio sem aviso se a leitura falhasse.
+        let default_screen = desktop::follow_input().unwrap_or(false);
+        // Soltar vale sempre: uma tecla presa seria pior.
+        let release = matches!(
+            msg,
+            InputMessage::KeyUp { .. } | InputMessage::MouseUp { .. }
+        );
+        use std::sync::atomic::Ordering::Relaxed;
+        if !release && !may_type(default_screen, banner::on_secure_screen()) {
+            // Descartar sem rastro deixaria "o controle parou" impossível de diagnosticar em campo.
+            if !INPUT_RETAINED.swap(true, Relaxed) {
+                log::warn!(
+                    "[InputInjector] Entrada remota retida: a tela em uso não foi confirmada e o \
+                     aviso não está à vista. Sem a conta do sistema isso é esperado na tela segura."
+                );
+            }
+            return Ok(());
+        }
+        if INPUT_RETAINED.swap(false, Relaxed) {
+            log::info!("[InputInjector] Entrada remota liberada novamente.");
+        }
         match msg {
             InputMessage::MouseMove { x, y } => {
                 // Converte as coordenadas normalizadas 0.0..=1.0 para o espaço absoluto 0..=65535 do Win32
@@ -252,6 +284,14 @@ mod tests {
         let events = injector.events.lock().unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0], msg);
+    }
+
+    #[test]
+    fn no_input_on_a_secure_screen_without_the_banner() {
+        // Na tela normal, quem garante o aviso é a janela: sem ela, o atendimento acaba.
+        assert!(may_type(true, false));
+        assert!(may_type(false, true));
+        assert!(!may_type(false, false));
     }
 
     #[test]

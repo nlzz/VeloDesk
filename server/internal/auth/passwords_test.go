@@ -62,3 +62,37 @@ func TestProvisionalPasswordFormat(t *testing.T) {
 		t.Errorf("validade: %v", left)
 	}
 }
+
+func TestHashPasswordUsesOwaspParams(t *testing.T) {
+	hash, err := HashPassword("frase de teste", nil)
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	if !strings.Contains(hash, "m=19456,t=2,p=1") {
+		t.Fatalf("esperava os parâmetros OWASP (m=19 MiB, t=2, p=1) no hash, obtive %q", hash)
+	}
+	ok, err := VerifyPassword("frase de teste", hash)
+	if err != nil || !ok {
+		t.Fatalf("a senha certa devia verificar: ok=%v err=%v", ok, err)
+	}
+	if bad, _ := VerifyPassword("outra frase", hash); bad {
+		t.Fatal("a senha errada não devia verificar")
+	}
+}
+
+// Hashes gravados com os parâmetros antigos (64 MiB, p=4) continuam válidos, porque VerifyPassword
+// lê os parâmetros de dentro do próprio hash. Sem isso, baixar a memória expulsaria todo mundo.
+func TestVerifyPasswordAcceptsLegacyParams(t *testing.T) {
+	legacy := &Argon2Params{Memory: 64 * 1024, Iterations: 1, Parallelism: 4, SaltLength: 16, KeyLength: 32}
+	hash, err := HashPassword("antiga", legacy)
+	if err != nil {
+		t.Fatalf("hash legado: %v", err)
+	}
+	if !strings.Contains(hash, "m=65536,t=1,p=4") {
+		t.Fatalf("hash legado inesperado: %q", hash)
+	}
+	ok, err := VerifyPassword("antiga", hash)
+	if err != nil || !ok {
+		t.Fatalf("hash legado devia verificar: ok=%v err=%v", ok, err)
+	}
+}

@@ -73,6 +73,7 @@ func main() {
 
 	// 4. WebSocket de Sinalização WebRTC (P2P e TURN Relay)
 	mux.HandleFunc("/ws", h.HandleWebSocket)
+	mux.HandleFunc("/ws/agent-update", h.HandleAgentUpdate)
 
 	// 5. Endpoint de Diagnóstico
 	mux.HandleFunc("/api/v1/health", h.HandleHealth)

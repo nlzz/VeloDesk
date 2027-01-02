@@ -27,7 +27,7 @@ impl RegisterMessage {
     pub fn new(hostname: &str) -> Self {
         Self {
             r#type: "register".to_string(),
-            version: Some("1.0.0".to_string()),
+            version: Some(env!("CARGO_PKG_VERSION").to_string()),
             hostname: Some(hostname.to_string()),
         }
     }
@@ -52,6 +52,9 @@ pub struct RegisterAckMessage {
     /// A empresa usa o botão "Chamar o suporte"
     #[serde(default)]
     pub support_enabled: bool,
+    /// Nome da empresa que dá o suporte
+    #[serde(default)]
+    pub support_company: String,
 }
 
 /// A empresa ligou ou desligou o botão "Chamar o suporte"
@@ -202,6 +205,14 @@ pub struct AssistReportMessage {
     pub error: Option<String>,
 }
 
+/// Última mensagem da conexão: por que este computador vai sumir
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoodbyeMessage {
+    /// Tipo fixo: "goodbye"
+    pub r#type: String,
+    pub reason: String,
+}
+
 /// Mensagem de batimento cardíaco (Heartbeat)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HeartbeatMessage {
@@ -219,6 +230,7 @@ mod tests {
         let json = serde_json::to_string(&reg).expect("serialization failed");
         assert!(json.contains("\"type\":\"register\""));
         assert!(json.contains("\"hostname\":\"DESKTOP-TEST\""));
+        assert_eq!(reg.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
     }
 
     #[test]

@@ -276,6 +276,9 @@ ALTER TABLE sessions ADD COLUMN IF NOT EXISTS terminal_profile VARCHAR(32) NOT N
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS client_company_id UUID REFERENCES client_companies(id) ON DELETE RESTRICT;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS tech_name VARCHAR(255) DEFAULT '';
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS secret_hash VARCHAR(64) NOT NULL DEFAULT '';
+-- Ditos pelo próprio terminal: a versão do programa e por que saiu da última vez (vazio: sumiu sem avisar).
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS agent_version VARCHAR(32) NOT NULL DEFAULT '';
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS goodbye VARCHAR(16) NOT NULL DEFAULT '';
 
 -- Empresas com canal próprio de suporte escondem o botão do terminal; em tenants, vale para os internos.
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS support_disabled BOOLEAN NOT NULL DEFAULT FALSE;

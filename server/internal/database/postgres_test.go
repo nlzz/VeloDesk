@@ -43,7 +43,8 @@ func TestPostgresTenantIsolation(t *testing.T) {
 		}
 		tenants[i], devices[i] = tenant.ID, device.ID
 
-		if err := store.TouchDevice(ctx, tenant.ID, device.ID, "pc-novo"); err != nil {
+		device.Hostname, device.AgentVersion, device.Goodbye = "pc-novo", "1.1.0", "suspend"
+		if err := store.TouchDevice(ctx, device); err != nil {
 			t.Fatal(err)
 		}
 		got, err := store.GetDeviceByIDGlobal(ctx, device.ID)
@@ -66,6 +67,9 @@ func TestPostgresTenantIsolation(t *testing.T) {
 		}
 		if len(list) != 1 || list[0].ID != devices[i] {
 			t.Fatalf("tenant %d deveria ver só o próprio dispositivo, viu %+v", i, list)
+		}
+		if list[0].AgentVersion != "1.1.0" || list[0].Goodbye != "suspend" {
+			t.Fatalf("versão ou despedida não voltou do banco: %+v", list[0])
 		}
 	}
 	if _, err := store.GetDeviceByID(ctx, tenants[0], devices[1]); !errors.Is(err, database.ErrNotFound) {

@@ -99,7 +99,7 @@ func (h *Hub) handleConsent(c *Client, raw []byte) {
 	log.Printf("[Signaling] Sessão %s aprovada pelo terminal %s para %s", session.ID, c.ID, session.Viewer.ID)
 }
 
-// recordStart grava quem entrou, onde e com qual consentimento.
+// recordStart grava quem entrou, em qual computador, de onde e com qual consentimento.
 func (h *Hub) recordStart(s *Session) error {
 	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
 	defer cancel()
@@ -125,6 +125,7 @@ func (h *Hub) recordStart(s *Session) error {
 		"tech_id":          user.UserID.String(),
 		"tech_name":        operatorName(user),
 		"consent":          "SWITCH_AND_CODE",
+		"ip":               s.Viewer.IP,
 	})
 	return err
 }

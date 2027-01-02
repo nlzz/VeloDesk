@@ -274,6 +274,8 @@ type Device struct {
 	ClientCompanyID        *uuid.UUID `json:"client_company_id,omitempty"`
 	AssignedEmployeeUserID *uuid.UUID `json:"assigned_employee_user_id,omitempty"`
 	LastSeen               time.Time  `json:"last_seen"`
+	AgentVersion           string     `json:"agent_version,omitempty"`
+	Goodbye                string     `json:"goodbye,omitempty"` // por que saiu; vazio = sumiu sem avisar
 	CreatedAt              time.Time  `json:"created_at"`
 	UpdatedAt              time.Time  `json:"updated_at"`
 	Tags                   []Tag      `json:"tags,omitempty"`
