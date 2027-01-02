@@ -24,9 +24,9 @@ async-trait = "0.1"
 webrtc = "0.21"
 rtc = "0.21"
 bytes = "1.0"
-argon2 = { version = "0.5", features = ["std", "alloc"] }
 rand_core = { version = "0.6", features = ["std"] }
 sha2 = "0.10"
+ring = "0.17"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
@@ -47,7 +47,10 @@ windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Console",
+    "Win32_System_Environment",
+    "Win32_System_JobObjects",
     "Win32_System_Ole",
+    "Win32_System_Pipes",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
@@ -63,4 +66,5 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Gdi",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
 ] }

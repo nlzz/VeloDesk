@@ -477,6 +477,14 @@ func TestTheTerminalAsksForSupport(t *testing.T) {
 	}
 }
 
+func TestTheComputerLearnsWhoSupportsIt(t *testing.T) {
+	st := newSessionTest(t)
+	st.send(st.agent, RegisterMessage{Type: TypeRegister, Hostname: "pc"})
+	if got := next[RegisterAckMessage](st, st.agent).SupportCompany; got != "Alfa" {
+		t.Fatalf("empresa de suporte: %q", got)
+	}
+}
+
 func TestEachCompanyDecidesOnTheSupportButton(t *testing.T) {
 	st := newSessionTest(t)
 	ctx, tenant := context.Background(), st.device.TenantID

@@ -56,6 +56,7 @@ type RegisterAckMessage struct {
 	TURNCredentials *auth.TURNCredentialsResponse `json:"turn_credentials,omitempty"`
 	Message         string                        `json:"message,omitempty"`
 	SupportEnabled  bool                          `json:"support_enabled,omitempty"` // mostrar o botão "Chamar o suporte"
+	SupportCompany  string                        `json:"support_company,omitempty"` // empresa que dá o suporte
 }
 
 // ConnectRequestMessage enviada pelo Operador (Viewer) para iniciar sessão com um agente

@@ -1,9 +1,6 @@
 package api
 
 import (
-	"net"
-	"net/http"
-	"strings"
 	"sync"
 	"time"
 )
@@ -42,17 +39,4 @@ func (l *loginLimiter) giveBack(ip string) {
 	if l.used[ip] > 0 {
 		l.used[ip]--
 	}
-}
-
-// clientIP usa o último endereço de X-Forwarded-For, o único escrito pelo nosso proxy.
-func clientIP(r *http.Request) string {
-	forwarded := r.Header.Get("X-Forwarded-For")
-	if ip := strings.TrimSpace(forwarded[strings.LastIndex(forwarded, ",")+1:]); ip != "" {
-		return ip
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }

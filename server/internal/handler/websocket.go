@@ -72,7 +72,7 @@ func (h *Handler) identify(r *http.Request) (signaling.Identity, error) {
 	if err == nil && claims.MustChangePassword {
 		err = fmt.Errorf("%w: a senha provisória ainda não foi trocada", auth.ErrInvalidToken)
 	}
-	return signaling.Identity{User: claims}, err
+	return signaling.Identity{User: claims, IP: auth.ClientIP(r)}, err
 }
 
 // refuse responde 401 só a quem não tem identidade válida: com ele, o terminal se dá por descadastrado,

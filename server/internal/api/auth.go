@@ -55,7 +55,7 @@ func (h *AuthHandler) HandleTenantLogin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	ip := clientIP(r)
+	ip := auth.ClientIP(r)
 	if !h.limiter.take(ip) {
 		log.Printf("[Auth] Login recusado por excesso de tentativas: %s", ip)
 		ErrorResponse(w, http.StatusTooManyRequests, "Muitas tentativas de login. Aguarde 15 minutos e tente de novo.")

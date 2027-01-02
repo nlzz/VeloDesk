@@ -52,6 +52,9 @@ pub struct RegisterAckMessage {
     /// A empresa usa o botão "Chamar o suporte"
     #[serde(default)]
     pub support_enabled: bool,
+    /// Nome da empresa que dá o suporte
+    #[serde(default)]
+    pub support_company: String,
 }
 
 /// A empresa ligou ou desligou o botão "Chamar o suporte"

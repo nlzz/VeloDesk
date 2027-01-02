@@ -300,6 +300,7 @@ func (h *Hub) handleRegister(c *Client, raw []byte) {
 		Credential:      credential,
 		TURNCredentials: turnCreds,
 		SupportEnabled:  h.supportEnabled(c.Device),
+		SupportCompany:  h.supportCompany(c.Device),
 	})
 	h.offerUpdate(c)
 

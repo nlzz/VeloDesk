@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -104,9 +105,13 @@ func sign(exe, keyPath string, only []string) error {
 	if err != nil {
 		return err
 	}
+	private := ed25519.NewKeyFromSeed(seed)
+	public := fmt.Sprintf("%x", private.Public())
+	if !bytes.Contains(program, []byte(public)) {
+		return fmt.Errorf("o executável não conhece esta chave e nunca mais se atualizaria; compile com VELODESK_UPDATE_KEY=%s", public)
+	}
 	sum := sha256.Sum256(program)
 	release := signaling.Release{Version: version, SHA256: hex.EncodeToString(sum[:]), Only: only}
-	private := ed25519.NewKeyFromSeed(seed)
 	release.Signature = hex.EncodeToString(ed25519.Sign(private, release.SignedText()))
 	manifest, err := json.MarshalIndent(release, "", "  ")
 	if err != nil {
@@ -116,6 +121,6 @@ func sign(exe, keyPath string, only []string) error {
 	if err := os.WriteFile(path, manifest, 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("Versão %s assinada\nSHA-256: %s\nChave pública: %x\nPublicação: %s\n", version, release.SHA256, private.Public(), path)
+	fmt.Printf("Versão %s assinada\nSHA-256: %s\nChave pública: %s\nPublicação: %s\n", version, release.SHA256, public, path)
 	return nil
 }

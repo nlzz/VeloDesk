@@ -9,6 +9,7 @@ import {
   FileText,
 } from 'lucide-react';
 import { AuditEvent, SessionRecord, api, AuditVerificationResult } from '../../services/api';
+import { auditSummary } from '../../utils/audit';
 
 export const AuditView: React.FC = () => {
   const [events, setEvents] = useState<AuditEvent[]>([]);
@@ -164,6 +165,7 @@ export const AuditView: React.FC = () => {
                 <tr className="bg-slate-800/60 border-b border-slate-800 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
                   <th className="px-4 py-3">Seq</th>
                   <th className="px-4 py-3">Tipo do Evento</th>
+                  <th className="px-4 py-3">O que aconteceu</th>
                   <th className="px-4 py-3">Payload SHA-256</th>
                   <th className="px-4 py-3">Selo HMAC-SHA256</th>
                   <th className="px-4 py-3">Carimbo Temporal</th>
@@ -179,6 +181,7 @@ export const AuditView: React.FC = () => {
                         {evt.event_type === 'FILE_TRANSFER' ? 'Envio não comprovado' : evt.event_type}
                       </span>
                     </td>
+                    <td className="px-4 py-3 font-sans text-xs text-slate-300">{auditSummary(evt)}</td>
                     <td className="px-4 py-3 text-slate-400" title={evt.payload_hash}>
                       {evt.payload_hash.substring(0, 16)}...
                     </td>
@@ -192,7 +195,7 @@ export const AuditView: React.FC = () => {
                 ))}
                 {events.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="px-4 py-12 text-center text-slate-500 font-sans text-xs">
+                    <td colSpan={6} className="px-4 py-12 text-center text-slate-500 font-sans text-xs">
                       Nenhum evento registrado ainda na cadeia de auditoria.
                     </td>
                   </tr>

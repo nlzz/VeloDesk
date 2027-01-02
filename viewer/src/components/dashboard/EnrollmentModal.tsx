@@ -98,7 +98,7 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({ tenant, role, 
 
         {link ? (
           <div className="space-y-3 text-xs text-slate-300">
-            <p>Envie este link para quem está no computador. A pessoa baixa o arquivo e o executa com dois cliques.</p>
+            <p>Envie este link para quem está no computador. A pessoa abre o arquivo, clica em Instalar e responde Sim ao Windows.</p>
             <input
               readOnly
               aria-label="Link de cadastro"

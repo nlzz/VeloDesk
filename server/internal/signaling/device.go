@@ -19,11 +19,12 @@ import (
 	"velodesk-server/internal/database"
 )
 
-// Identity é quem abriu a conexão, definido no handshake. Só um dos campos é preenchido.
+// Identity é quem abriu a conexão, definido no handshake: terminal, cadastro ou usuário.
 type Identity struct {
 	Device     *database.Device       // terminal já cadastrado
 	Enrollment *auth.EnrollmentClaims // terminal que ainda vai se cadastrar
 	User       *auth.JWTClaims        // usuário do painel
+	IP         string                 // de onde o usuário se conectou
 }
 
 const storeTimeout = 10 * time.Second

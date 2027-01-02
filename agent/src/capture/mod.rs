@@ -1,5 +1,7 @@
 //! Captura do monitor principal via DXGI Desktop Duplication.
 
+use crate::service::desktop;
+use std::time::{Duration, Instant};
 use windows::core::{Interface, Result};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
@@ -43,10 +45,24 @@ impl Frame {
     }
 }
 
+/// Logo depois de abrir a captura, a primeira imagem costuma vir preta e a certa chega em seguida
+const BLACK_WAIT: Duration = Duration::from_secs(1);
+
+/// Decide se a imagem recebida vale. Depois de reabrir, a primeira vale mesmo sem novidade na tela:
+/// senão o técnico continuaria vendo a anterior.
+fn accept(reopened_at: Option<Instant>, has_news: bool, black: bool, now: Instant) -> bool {
+    match reopened_at {
+        None => has_news,
+        Some(at) => !black || now.saturating_duration_since(at) >= BLACK_WAIT,
+    }
+}
+
 /// Captura o monitor principal e guarda a última imagem
 // shortcut: só o monitor principal, em pé e sem o ponteiro do mouse; ampliar quando um atendimento precisar.
 pub struct ScreenCapturer {
     source: Option<Source>,
+    /// Desde quando a captura reaberta espera a primeira imagem que valha
+    reopened_at: Option<Instant>,
     frame: Frame,
 }
 
@@ -55,6 +71,7 @@ impl ScreenCapturer {
     pub fn new() -> Result<Self> {
         Ok(Self {
             source: Some(Source::open()?),
+            reopened_at: Some(Instant::now()),
             frame: Frame::default(),
         })
     }
@@ -68,16 +85,34 @@ impl ScreenCapturer {
     pub fn capture(&mut self, timeout_ms: u32) -> Result<bool> {
         let source = match &mut self.source {
             Some(source) => source,
-            None => self.source.insert(Source::open()?),
+            None => {
+                let source = Source::open()?;
+                self.reopened_at.get_or_insert_with(Instant::now);
+                self.source.insert(source)
+            }
         };
-        match source.capture(timeout_ms, &mut self.frame) {
-            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => Ok(false),
+        match source.capture(timeout_ms, self.reopened_at, &mut self.frame) {
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                // Só veio a imagem preta: numa captura nova ela já terá esperado o bastante.
+                if self
+                    .reopened_at
+                    .is_some_and(|at| at.elapsed() >= BLACK_WAIT)
+                {
+                    self.source = None;
+                }
+                Ok(false)
+            }
             Err(e) => {
                 // UAC, tela bloqueada e troca de resolução invalidam a captura: reabre na próxima chamada.
                 self.source = None;
                 Err(e)
             }
-            changed => changed,
+            Ok(changed) => {
+                if changed {
+                    self.reopened_at = None;
+                }
+                Ok(changed)
+            }
         }
     }
 }
@@ -92,6 +127,8 @@ struct Source {
 
 impl Source {
     fn open() -> Result<Self> {
+        // Sem permissão para a tela segura, a captura falha em seguida e a imagem fica parada.
+        let _ = desktop::follow_input();
         // SAFETY: interfaces COM recém-criadas e ponteiros de saída locais.
         unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
@@ -135,7 +172,12 @@ impl Source {
         })
     }
 
-    fn capture(&mut self, timeout_ms: u32, frame: &mut Frame) -> Result<bool> {
+    fn capture(
+        &mut self,
+        timeout_ms: u32,
+        reopened_at: Option<Instant>,
+        frame: &mut Frame,
+    ) -> Result<bool> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
         // SAFETY: cada quadro adquirido é liberado antes de retornar.
@@ -143,9 +185,13 @@ impl Source {
             self.duplication
                 .AcquireNextFrame(timeout_ms, &mut info, &mut resource)?;
             // Sem apresentação nova, só o ponteiro se mexeu.
-            let changed = info.LastPresentTime != 0 || frame.data.is_empty();
+            let has_news = info.LastPresentTime != 0;
             let copied = match resource {
-                Some(resource) if changed => self.copy(&resource, frame).map(|()| true),
+                Some(resource) if has_news || reopened_at.is_some() => {
+                    self.copy(&resource, frame, |black| {
+                        accept(reopened_at, has_news, black, Instant::now())
+                    })
+                }
                 _ => Ok(false),
             };
             self.duplication.ReleaseFrame()?;
@@ -153,7 +199,13 @@ impl Source {
         }
     }
 
-    unsafe fn copy(&mut self, resource: &IDXGIResource, frame: &mut Frame) -> Result<()> {
+    /// Passa a imagem para `frame` se `accept`, que recebe se ela é toda preta, deixar
+    unsafe fn copy(
+        &mut self,
+        resource: &IDXGIResource,
+        frame: &mut Frame,
+        accept: impl Fn(bool) -> bool,
+    ) -> Result<bool> {
         let screen: ID3D11Texture2D = resource.cast()?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         screen.GetDesc(&mut desc);
@@ -179,9 +231,14 @@ impl Source {
         let pitch = mapped.RowPitch as usize;
         let bgra =
             std::slice::from_raw_parts(mapped.pData as *const u8, pitch * desc.Height as usize);
-        frame.update_from_bgra(bgra, pitch, desc.Width, desc.Height);
+        // O quarto byte, a transparência, não conta. Para no primeiro ponto aceso.
+        let dark = |px: &[u8; 4]| px[..3] == [0; 3];
+        let accepted = accept(bgra.as_chunks::<4>().0.iter().all(dark));
+        if accepted {
+            frame.update_from_bgra(bgra, pitch, desc.Width, desc.Height);
+        }
         self.context.Unmap(staging, 0);
-        Ok(())
+        Ok(accepted)
     }
 }
 
@@ -201,6 +258,22 @@ mod tests {
         assert_eq!((frame.width, frame.height), (4, 2));
         assert_eq!(frame.data[..8], [235, 235, 63, 63, 235, 235, 63, 63]);
         assert_eq!(frame.data[8..], [128, 128, 102, 240]);
+    }
+
+    #[test]
+    fn after_reopening_the_first_image_counts_unless_it_is_black() {
+        let (now, second) = (Instant::now(), Duration::from_secs(1));
+        // Com a captura andando, só interessa o que mudou, mesmo que seja uma tela preta.
+        assert!(accept(None, true, true, now));
+        assert!(!accept(None, false, false, now));
+
+        let reopened = Some(now);
+        assert!(accept(reopened, false, false, now));
+        assert!(!accept(reopened, true, true, now + second / 2));
+        assert!(
+            accept(reopened, true, true, now + second),
+            "a tela pode estar mesmo preta"
+        );
     }
 
     #[test]

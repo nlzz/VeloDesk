@@ -12,7 +12,7 @@ O projeto é dividido em **4 subprojetos independentes** mais uma **camada de ad
 
 ```text
 VeloDesk/
-├── agent/              # Host Agent (Rust v1.0.0) — captura DXGI, encoder H.264 MFT, SendInput, UAC/Service
+├── agent/              # Host Agent (Rust v1.1.0) — captura DXGI, encoder H.264 MFT, SendInput, UAC/Service
 ├── server/             # Enterprise Hub & Signaling Server (Go 1.26) — API REST, RLS, WS Signaling, Hub
 │   └── web/            # Bundle estático sincronizado a partir de viewer/dist (servido pelo binário Go)
 ├── viewer/             # Client Viewer & Dashboard (React/Vite v2.0.0 + Tauri v2.0.0)
@@ -33,7 +33,7 @@ VeloDesk/
 
 | Componente | Versão | Stack |
 | :--- | :--- | :--- |
-| `velodesk-agent` | `1.0.0` | Rust (Windows DXGI, MFT H.264, WebRTC, Windows Service) |
+| `velodesk-agent` | `1.1.0` | Rust (Windows DXGI, MFT H.264, WebRTC, Windows Service) |
 | `velodesk-server` | `2.0.0` | Go `1.26+` (HTTP/WS, PostgreSQL RLS, JWT, Argon2id, Audit HMAC) |
 | `velodesk-viewer` | `2.0.0` | React 18, TypeScript, Vite 6, Tailwind, Tauri v2 (`2.0.0`) |
 | `infra` | `v2.0` | Docker Compose (PostgreSQL 16, Coturn STUN/TURN) |

@@ -375,6 +375,48 @@ func TestOnlyAuthorizedUsersReachATerminal(t *testing.T) {
 	}
 }
 
+func TestTheSessionRecordSaysWhereTheTechnicianWas(t *testing.T) {
+	e := newWSEnv(t)
+	terminal, ack := e.register("Enroll " + e.enrollmentToken(uuid.Nil, time.Hour))
+	header := http.Header{}
+	header.Set("Authorization", e.userJWT(e.tenant.ID, uuid.New(), database.RoleCompanyAdmin))
+	// O primeiro endereço é escrito por quem se conecta; só o último vem do nosso proxy.
+	header.Set("X-Forwarded-For", "10.9.9.9, 203.0.113.7")
+	viewer, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(e.httpURL, "http")+"/ws", header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewer.Close()
+	if err := viewer.WriteJSON(signaling.ConnectRequestMessage{Type: signaling.TypeConnectRequest, TargetID: ack.AgentID}); err != nil {
+		t.Fatal(err)
+	}
+	var inc signaling.IncomingConnectionMessage
+	if err := terminal.ReadJSON(&inc); err != nil {
+		t.Fatal(err)
+	}
+	if err := terminal.WriteJSON(signaling.ConsentMessage{Type: signaling.TypeConsentApproved, SessionID: inc.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	var got signaling.MessageEnvelope
+	if err := viewer.ReadJSON(&got); err != nil || got.Type != signaling.TypeConnectAck {
+		t.Fatalf("a sessão não abriu: %+v, %v", got, err)
+	}
+
+	events, err := e.store.ListAuditEvents(context.Background(), e.tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.EventType == audit.EventSessionStarted {
+			if event.Details["ip"] != "203.0.113.7" {
+				t.Fatalf("endereço errado no registro do atendimento: %v", event.Details)
+			}
+			return
+		}
+	}
+	t.Fatal("o atendimento não foi registrado")
+}
+
 func TestHealth(t *testing.T) {
 	res, err := http.Get(newWSEnv(t).httpURL + "/api/v1/health")
 	if err != nil {

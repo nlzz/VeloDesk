@@ -71,37 +71,43 @@ ss -tulpn | grep -E ':(5432|8080)\b'                              # nada do Velo
 
 ## 6. Publicar o agente
 
-Compile no Windows com o endereço embutido. O segundo comando tem de responder `True`:
-
-```powershell
-cd agent
-$env:VELODESK_SERVER_URL="wss://SEU_DOMINIO/ws"; cargo build --release
-Select-String -Path target\release\velodesk-agent.exe -Pattern "wss://SEU_DOMINIO/ws" -SimpleMatch -Quiet
-scp target\release\velodesk-agent.exe root@SEU_DOMINIO:/opt/velodesk/agent/velodesk-agent.exe
-```
-
-O link de cadastro do painel entrega esse arquivo. Sem assinatura de código, o Windows avisa que o programa é desconhecido.
-
-### Oferecer a versão aos computadores já cadastrados
-
-O servidor oferece a versão que estiver descrita em `velodesk-agent.json`, ao lado do executável, a todo computador que tenha outra. Sem esse arquivo, ninguém recebe oferta. **A versão 1.1.0 do agente ainda ignora a oferta:** baixar e trocar sozinho vem na próxima.
-
-A chave é criada **uma vez**, no seu computador, e nunca vai para a VPS nem para o repositório. Guarde uma cópia fora dele: sem ela, os computadores não aceitam mais atualização. O comando mostra a parte pública, que vai no código do agente:
+**A chave, uma vez só.** Ela é criada no seu computador e nunca vai para a VPS nem para o repositório. Guarde uma cópia fora dele: sem ela, os computadores não aceitam mais atualização. O comando mostra a parte pública, usada em toda compilação:
 
 ```powershell
 cd server; go run ./cmd/assinar-agente -criar-chave
 ```
 
-Para cada versão, assine o executável (a ferramenta o abre com `--version` para ler o número) e envie os dois com outro nome, trocando-os juntos no fim:
+**A cada versão**, aumente `version` em `agent/Cargo.toml`, compile no Windows com o endereço e a chave pública embutidos e assine. A ferramenta abre o executável com `--version` para ler o número, e se recusa a assinar um que não conheça a chave, porque ele nunca mais se atualizaria:
 
 ```powershell
-cd server; go run ./cmd/assinar-agente ..\agent\target\release\velodesk-agent.exe
+cd agent
+$env:VELODESK_SERVER_URL="wss://SEU_DOMINIO/ws"; $env:VELODESK_UPDATE_KEY="CHAVE_PUBLICA"; cargo build --release
+Select-String -Path target\release\velodesk-agent.exe -Pattern "wss://SEU_DOMINIO/ws" -SimpleMatch -Quiet
+cd ..\server; go run ./cmd/assinar-agente ..\agent\target\release\velodesk-agent.exe
+```
+
+O `Select-String` tem de responder `True`. Envie os dois arquivos com outro nome e troque-os juntos no fim:
+
+```powershell
 scp ..\agent\target\release\velodesk-agent.exe root@SEU_DOMINIO:/opt/velodesk/agent/novo.exe
 scp ..\agent\target\release\velodesk-agent.json root@SEU_DOMINIO:/opt/velodesk/agent/novo.json
 ssh root@SEU_DOMINIO "cd /opt/velodesk/agent && mv novo.exe velodesk-agent.exe && mv novo.json velodesk-agent.json"
 ```
 
-Para experimentar antes em poucos computadores, assine com `-so 111-222-333,444-555-666` e coloque o par em `/opt/velodesk/agent/teste/`, com os mesmos nomes. Para liberar a todos, mova os dois para a pasta principal. Para parar de oferecer, apague só o `.json`.
+O link de cadastro do painel entrega esse executável. Sem certificado de assinatura, o Windows avisa que o programa é desconhecido.
+
+O servidor oferece a versão descrita em `velodesk-agent.json` a todo computador que tenha outra. Só o VeloDesk instalado a aceita; quem usa sem instalar recebe a nova ao baixar o link de novo. Sem o `.json`, ninguém recebe oferta.
+
+**Experimente antes em poucos computadores:** assine com `-so 111-222-333,444-555-666` e coloque o par em `/opt/velodesk/agent/teste/`, com os mesmos nomes. Para liberar a todos, mova os dois para a pasta principal. Para parar de oferecer, apague só o `.json`.
+
+### Instalar em um domínio, sem perguntas
+
+Um script de inicialização de computador (Política de Grupo > Configuração do computador > Scripts) roda com a conta do sistema, e por isso o Windows não pergunta nada:
+
+1. Gere no painel um link para a empresa e baixe o arquivo. Não o renomeie.
+2. Coloque-o **na pasta de scripts da própria política**, dentro de `SYSVOL`/`NETLOGON`, onde só administradores do domínio gravam. **Nunca em um compartilhamento comum:** quem puder trocar o arquivo manda em todos os computadores.
+3. Chame-o com `--install`. Repetir a cada início não reinstala nem troca o cadastro.
+4. O link vale 7 dias. Quando todos estiverem no painel, tire o script da política.
 
 ## 7. Backup
 

@@ -1,137 +1,74 @@
-//! Detecção e Monitoramento de Transição de Desktops do Windows (UAC e Winlogon).
-//!
-//! No Windows, telas administrativas de Controle de Conta de Usuário (UAC Consent.exe)
-//! e a tela de bloqueio do sistema operam no Secure Desktop ("Winlogon"), isolado do
-//! desktop do usuário ("Default"). Este módulo detecta essas transições via `OpenInputDesktop`.
+//! A tela que recebe mouse e teclado. O Windows tem mais de uma, e cada thread trabalha em uma só.
 
-#[cfg(windows)]
+use std::cell::RefCell;
 use windows::Win32::Foundation::HANDLE;
-#[cfg(windows)]
-use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_ACCESS_FLAGS,
-    DESKTOP_CONTROL_FLAGS, HDESK, UOI_NAME,
-};
+use windows::Win32::System::StationsAndDesktops::*;
 
-/// Informações sobre o desktop de entrada ativo do Windows
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DesktopInfo {
-    /// Nome do desktop (ex: "Default", "Winlogon", "Screen-saver")
-    pub name: String,
-    /// Indica se é o Secure Desktop (UAC ou tela de bloqueio)
-    pub is_secure_desktop: bool,
-    /// Indica se é o desktop interativo padrão do usuário
-    pub is_default: bool,
-}
+const GENERIC_ALL: u32 = 0x1000_0000;
+const DESKTOP_READOBJECTS: u32 = 1;
 
-impl DesktopInfo {
-    /// Cria uma nova instância de DesktopInfo
-    pub fn new(name: &str) -> Self {
-        let is_winlogon = name.eq_ignore_ascii_case("Winlogon");
-        let is_default = name.eq_ignore_ascii_case("Default");
-        Self {
-            name: name.to_string(),
-            is_secure_desktop: is_winlogon,
-            is_default,
-        }
-    }
-}
-
-/// RAII Guard para fechamento automático do handle de desktop (`HDESK`)
-#[cfg(windows)]
-pub struct DesktopGuard {
+/// Uma das telas do Windows: a normal ("Default") ou a segura ("Winlogon"), da pergunta do UAC e
+/// da senha. Na segura, só a conta do sistema entra.
+struct Desktop {
     handle: HDESK,
+    name: String,
 }
 
-#[cfg(windows)]
-impl DesktopGuard {
-    /// Cria um novo guard encapsulando o handle do desktop
-    pub fn new(handle: HDESK) -> Self {
-        Self { handle }
-    }
-
-    /// Retorna o handle bruto do desktop
-    pub fn raw(&self) -> HDESK {
-        self.handle
-    }
-}
-
-#[cfg(windows)]
-impl Drop for DesktopGuard {
+impl Drop for Desktop {
     fn drop(&mut self) {
-        if !self.handle.is_invalid() {
-            // SAFETY:
-            // O handle foi obtido com sucesso através de OpenInputDesktop e está
-            // ativo. O fechamento é obrigatório para evitar vazamento de objetos
-            // de kernel USER na sessão de console.
-            unsafe {
-                let _ = CloseDesktop(self.handle);
-            }
-        }
+        // SAFETY: aberta por `input`. Se ainda for a desta thread, o Windows recusa e a mantém.
+        let _ = unsafe { CloseDesktop(self.handle) };
     }
 }
 
-/// Obtém o nome do Desktop de Entrada ativo no momento.
-///
-/// Retorna `DesktopInfo` contendo o nome e sinalizador se está em Secure Desktop (UAC/Winlogon).
-#[cfg(windows)]
-pub fn get_active_input_desktop() -> anyhow::Result<DesktopInfo> {
-    // Flag 0: sem herança, allow_other_threads: FALSE, acesso de leitura de objetos
-    // DESKTOP_READOBJECTS (0x0001) | DESKTOP_WRITEOBJECTS (0x0080)
-    const DESKTOP_READOBJECTS: u32 = 0x0001;
-
-    // SAFETY:
-    // Chamada a OpenInputDesktop consulta o desktop atualmente recebendo entrada do usuário
-    // no Window Station atual (winsta0). É uma API segura da Win32 que retorna erro caso
-    // o chamador não tenha permissão suficiente ou caso não haja desktop de entrada disponível.
-    let h_desk = unsafe {
-        OpenInputDesktop(
-            DESKTOP_CONTROL_FLAGS(0),
-            false,
-            DESKTOP_ACCESS_FLAGS(DESKTOP_READOBJECTS),
-        )
-    }
-    .map_err(|e| anyhow::anyhow!("Falha ao abrir Desktop de entrada ativo: {e}"))?;
-
-    let guard = DesktopGuard::new(h_desk);
-
-    // Buffer para armazenar o nome em UTF-16
-    let mut buffer = [0u16; 256];
-    let mut needed = 0u32;
-
-    // SAFETY:
-    // Passamos um buffer alocado na stack de 256 u16 (512 bytes) e seu tamanho exato.
-    // GetUserObjectInformationW preenche a string UTF-16 terminada em nulo e escreve
-    // o número de bytes necessários em `needed`.
+/// A tela que recebe mouse e teclado agora
+fn input(access: u32) -> windows::core::Result<Desktop> {
+    let mut name = [0u16; 64];
+    // SAFETY: destinos locais, com o tamanho informado.
     unsafe {
+        let access = DESKTOP_ACCESS_FLAGS(access);
+        let handle = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, access)?;
+        let mut desktop = Desktop {
+            handle,
+            name: String::new(),
+        };
         GetUserObjectInformationW(
-            HANDLE(guard.raw().0 as _),
+            HANDLE(handle.0),
             UOI_NAME,
-            Some(buffer.as_mut_ptr() as *mut _),
-            (buffer.len() * std::mem::size_of::<u16>()) as u32,
-            Some(&mut needed),
-        )
+            Some(name.as_mut_ptr().cast()),
+            size_of_val(&name) as u32,
+            None,
+        )?;
+        let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+        desktop.name = String::from_utf16_lossy(&name[..end]);
+        Ok(desktop)
     }
-    .map_err(|e| {
-        anyhow::anyhow!(
-            "Falha ao consultar nome do objeto desktop (GetUserObjectInformationW): {e}"
-        )
-    })?;
-
-    // Procura o caractere nulo terminador
-    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-    let desktop_name = String::from_utf16_lossy(&buffer[..len]);
-
-    log::debug!(
-        "[Desktop] Desktop de entrada ativo detectado: '{}'",
-        desktop_name
-    );
-    Ok(DesktopInfo::new(&desktop_name))
 }
 
-/// Implementação mock para plataformas não-Windows
-#[cfg(not(windows))]
-pub fn get_active_input_desktop() -> anyhow::Result<DesktopInfo> {
-    Ok(DesktopInfo::new("Default"))
+thread_local! {
+    /// A tela em que [`follow_input`] deixou esta thread
+    static CURRENT: RefCell<Option<Desktop>> = const { RefCell::new(None) };
+}
+
+/// Passa esta thread para a tela em uso e diz se é a normal. A thread não pode ter janelas.
+pub fn follow_input() -> windows::core::Result<bool> {
+    let next = input(GENERIC_ALL)?;
+    let default = next.name.eq_ignore_ascii_case("Default");
+    CURRENT.with_borrow_mut(|current| {
+        if current.as_ref().is_none_or(|old| old.name != next.name) {
+            // SAFETY: a tela fica aberta enquanto for a desta thread.
+            unsafe { SetThreadDesktop(next.handle)? };
+            *current = Some(next);
+        }
+        Ok(default)
+    })
+}
+
+/// A tela em uso ainda é aquela em que [`follow_input`] deixou esta thread
+pub fn still_here() -> bool {
+    input(DESKTOP_READOBJECTS).is_ok_and(|now| {
+        CURRENT.with_borrow(|old| old.as_ref().is_some_and(|old| old.name == now.name))
+    })
 }
 
 #[cfg(test)]
@@ -139,34 +76,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_desktop_info_classification() {
-        let default_desktop = DesktopInfo::new("Default");
-        assert!(default_desktop.is_default);
-        assert!(!default_desktop.is_secure_desktop);
-
-        let winlogon_desktop = DesktopInfo::new("Winlogon");
-        assert!(!winlogon_desktop.is_default);
-        assert!(winlogon_desktop.is_secure_desktop);
-
-        let custom_desktop = DesktopInfo::new("CustomDesktop");
-        assert!(!custom_desktop.is_default);
-        assert!(!custom_desktop.is_secure_desktop);
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn test_get_active_input_desktop_call() {
-        // Em ambiente de teste interativo, a chamada deve retornar ao menos um desktop válido
-        // ou erro controlado de permissão, sem panicar.
-        let result = get_active_input_desktop();
-        match result {
-            Ok(info) => {
-                assert!(!info.name.is_empty());
-                println!("Desktop ativo de teste: {}", info.name);
-            }
-            Err(e) => {
-                println!("Aviso: OpenInputDesktop retornou erro (esperado se não houver console interativo): {e}");
-            }
-        }
+    fn a_thread_follows_the_normal_screen() {
+        // Sem ninguém na tela (servidor de integração), não há o que seguir.
+        let Ok(default) = follow_input() else { return };
+        assert!(default);
+        assert!(still_here());
+        assert!(follow_input().unwrap(), "seguir de novo não muda nada");
     }
 }

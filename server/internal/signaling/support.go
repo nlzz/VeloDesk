@@ -39,6 +39,17 @@ func (h *Hub) supportEnabled(device *database.Device) bool {
 	return h.companySupport(ctx, device.TenantID, companyOf(device))
 }
 
+// supportCompany é o nome de quem dá o suporte ao terminal; vazio se não der para ler agora.
+func (h *Hub) supportCompany(device *database.Device) string {
+	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+	defer cancel()
+	tenant, err := h.store.GetTenantByID(ctx, device.TenantID)
+	if err != nil {
+		return ""
+	}
+	return tenant.Name
+}
+
 // companyOf devolve a empresa-cliente do terminal, ou uuid.Nil para os computadores internos.
 func companyOf(device *database.Device) uuid.UUID {
 	if device.ClientCompanyID == nil {

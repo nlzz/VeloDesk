@@ -23,14 +23,15 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func fakeAgent(t *testing.T, version string) string {
+// fakeAgent grava um programa com a chave pública dentro, como a compilação do agente faz.
+func fakeAgent(t *testing.T, version, public string) string {
 	t.Helper()
 	program, err := os.ReadFile(os.Args[0])
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "velodesk-agent.exe")
-	if err := os.WriteFile(path, program, 0o700); err != nil {
+	if err := os.WriteFile(path, append(program, public...), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("VERSAO_DE_TESTE", version)
@@ -43,7 +44,7 @@ func TestTheSignatureCoversWhatTheAgentWillRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exe := fakeAgent(t, "1.1.1")
+	exe := fakeAgent(t, "1.1.1", public)
 	if err := sign(exe, key, []string{"111-222-333"}); err != nil {
 		t.Fatal(err)
 	}
@@ -88,16 +89,34 @@ func TestAnExistingKeyIsNeverReplaced(t *testing.T) {
 
 func TestOnlyARealVersionIsSigned(t *testing.T) {
 	key := filepath.Join(t.TempDir(), "agente.key")
-	if _, err := createKey(key); err != nil {
+	public, err := createKey(key)
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, version := range []string{"1.1", "1.1.1-beta", "VeloDesk 1.1.1"} {
-		exe := fakeAgent(t, version)
+		exe := fakeAgent(t, version, public)
 		if err := sign(exe, key, nil); err == nil {
 			t.Errorf("assinou a versão %q", version)
 		}
 		if _, err := os.Stat(filepath.Join(filepath.Dir(exe), "velodesk-agent.json")); err == nil {
 			t.Errorf("deixou uma publicação para a versão %q", version)
+		}
+	}
+}
+
+// Publicada sem a chave, a versão nova funcionaria e nunca mais se atualizaria, em todos os computadores.
+func TestAProgramWithoutTheKeyIsNotSigned(t *testing.T) {
+	key, other := filepath.Join(t.TempDir(), "agente.key"), filepath.Join(t.TempDir(), "outra.key")
+	if _, err := createKey(key); err != nil {
+		t.Fatal(err)
+	}
+	otherPublic, err := createKey(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, public := range []string{"", otherPublic} {
+		if err := sign(fakeAgent(t, "1.1.1", public), key, nil); err == nil {
+			t.Errorf("assinou um programa com a chave %q", public)
 		}
 	}
 }

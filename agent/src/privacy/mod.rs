@@ -9,8 +9,11 @@
 pub mod amsi;
 pub mod banner;
 pub mod consent;
+pub mod link;
 pub mod lockout;
 pub mod masking;
+pub mod tray;
+pub mod view;
 pub mod webview;
 pub mod window;
 

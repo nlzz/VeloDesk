@@ -186,7 +186,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               </div>
               <h4 className="text-xs font-bold text-slate-200">Envie ao cliente</h4>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                A pessoa abre o link, baixa o arquivo e o executa com dois cliques.
+                A pessoa abre o arquivo, clica em Instalar e responde Sim ao Windows.
               </p>
             </div>
 

@@ -1,6 +1,8 @@
 //! Injetor de eventos de mouse e teclado via Win32 `SendInput`.
 
+use crate::privacy::banner;
 use crate::protocol::input::InputMessage;
+use crate::service::desktop;
 use thiserror::Error;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
@@ -13,6 +15,11 @@ pub enum InjectError {
     /// Botão de mouse desconhecido ou não suportado
     #[error("Botão de mouse inválido: {0}")]
     InvalidMouseButton(u8),
+}
+
+/// Na pergunta do Windows e na tela da senha, mouse e teclado só valem com o aviso à vista
+fn may_type(default_screen: bool, banner_visible: bool) -> bool {
+    default_screen || banner_visible
 }
 
 /// Contrato para injeção de eventos de entrada no sistema operacional
@@ -70,6 +77,16 @@ impl DefaultInputInjector {
 
 impl InputInjector for DefaultInputInjector {
     fn inject(&self, msg: &InputMessage) -> Result<(), InjectError> {
+        // Sem permissão para a tela em uso, o próprio Windows recusa o envio.
+        let default_screen = desktop::follow_input().unwrap_or(true);
+        // Soltar vale sempre: uma tecla presa seria pior.
+        let release = matches!(
+            msg,
+            InputMessage::KeyUp { .. } | InputMessage::MouseUp { .. }
+        );
+        if !release && !may_type(default_screen, banner::on_secure_screen()) {
+            return Ok(());
+        }
         match msg {
             InputMessage::MouseMove { x, y } => {
                 // Converte as coordenadas normalizadas 0.0..=1.0 para o espaço absoluto 0..=65535 do Win32
@@ -252,6 +269,14 @@ mod tests {
         let events = injector.events.lock().unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0], msg);
+    }
+
+    #[test]
+    fn no_input_on_a_secure_screen_without_the_banner() {
+        // Na tela normal, quem garante o aviso é a janela: sem ela, o atendimento acaba.
+        assert!(may_type(true, false));
+        assert!(may_type(false, true));
+        assert!(!may_type(false, false));
     }
 
     #[test]
